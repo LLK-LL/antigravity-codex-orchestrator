@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "codex-orchestrator": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server/index.mjs"
+      ],
+      "timeoutSeconds": 310
+    }
+  }
+}

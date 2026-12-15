@@ -1,0 +1,441 @@
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { CodexBackend } from './base.mjs';
+import { prepareCodexSpawn } from '../config.mjs';
+import { killProcessTree, parseHandbackFallback } from './exec-backend.mjs';
+
+export class AppServerBackend extends CodexBackend {
+  constructor(config = {}) {
+    super();
+    this.config = config;
+  }
+
+  _runAppServerSession({
+    action,
+    cwd,
+    threadId: initialThreadId = null,
+    promptText,
+    schemaPath = null,
+    lastMessagePath,
+    sandbox = 'workspace-write',
+    approveForMe = true,
+    model = null,
+    provider = null,
+    profile = null,
+    leanMode,
+    stateDir,
+    reasoningEffort = null,
+    reviewSpec = null,
+    callbacks,
+  }) {
+    const prepared = prepareCodexSpawn({
+      explicitBin: this.config.codexBin,
+      leanMode: leanMode ?? this.config.defaultLeanMode ?? true,
+      stateDir: stateDir ?? this.config.stateDir,
+    });
+
+    const args = [...prepared.prefixArgs];
+    if (profile) {
+      args.push('-p', profile);
+    }
+    args.push('app-server', '--stdio');
+
+    const child = spawn(prepared.command, args, {
+      cwd,
+      env: prepared.env,
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let nextRpcId = 1;
+    const pendingRpc = new Map();
+    let stdoutBuffer = '';
+    let activeThreadId = initialThreadId;
+    let activeTurnId = null;
+    let lastAgentText = '';
+    let deltaAgentText = '';
+    let latestUsage = null;
+    let cancelled = false;
+    let turnDoneResolve;
+    let turnDoneReject;
+
+    const turnDonePromise = new Promise((resolve, reject) => {
+      turnDoneResolve = resolve;
+      turnDoneReject = reject;
+    });
+
+    const sendRpc = (method, params = {}) => {
+      const id = nextRpcId++;
+      return new Promise((resolve, reject) => {
+        pendingRpc.set(id, { resolve, reject, method });
+        try {
+          child.stdin.write(JSON.stringify({ id, method, params }) + '\n', 'utf8');
+        } catch (err) {
+          pendingRpc.delete(id);
+          reject(err);
+        }
+      });
+    };
+
+    const sendNotification = (method, params = {}) => {
+      try {
+        child.stdin.write(JSON.stringify({ method, params }) + '\n', 'utf8');
+      } catch {
+        // ignore if closed
+      }
+    };
+
+    const sendResponse = (id, result) => {
+      try {
+        child.stdin.write(JSON.stringify({ id, result }) + '\n', 'utf8');
+      } catch {
+        // ignore if closed
+      }
+    };
+
+    const handleServerRequest = (msg) => {
+      const { id, method } = msg;
+      const allowEdits = sandbox !== 'read-only' && approveForMe;
+      if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+        sendResponse(id, { decision: allowEdits ? 'accept' : 'decline' });
+        return;
+      }
+      if (method === 'execCommandApproval' || method === 'applyPatchApproval') {
+        sendResponse(id, { decision: allowEdits ? 'approved' : 'denied' });
+        return;
+      }
+      if (method === 'item/permissions/requestApproval') {
+        sendResponse(id, { permissions: {}, scope: 'turn' });
+        return;
+      }
+      if (method === 'item/tool/requestUserInput') {
+        sendResponse(id, { answers: {} });
+        return;
+      }
+      sendResponse(id, {});
+    };
+
+    const handleLine = (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        callbacks?.onEvent?.(trimmed, { type: 'raw_stdout', text: trimmed });
+        return;
+      }
+
+      // Response to our RPC request
+      if (msg.id !== undefined && msg.method === undefined) {
+        const entry = pendingRpc.get(msg.id);
+        if (entry) {
+          pendingRpc.delete(msg.id);
+          if (msg.error) {
+            entry.reject(new Error(`${entry.method} failed: ${msg.error.message || JSON.stringify(msg.error)}`));
+          } else {
+            entry.resolve(msg.result);
+          }
+        }
+        return;
+      }
+
+      // Incoming server request requiring reply
+      if (msg.id !== undefined && typeof msg.method === 'string') {
+        handleServerRequest(msg);
+        return;
+      }
+
+      // Server notification
+      if (typeof msg.method === 'string') {
+        const method = msg.method;
+        const params = msg.params || {};
+
+        if (method === 'thread/started') {
+          const tid = params.thread?.id || params.threadId || null;
+          if (tid) activeThreadId = tid;
+        } else if (method === 'turn/started') {
+          const turnId = params.turn?.id || params.turnId || null;
+          if (turnId) activeTurnId = turnId;
+        } else if (method === 'item/agentMessage/delta') {
+          if (typeof params.delta === 'string') {
+            deltaAgentText += params.delta;
+          }
+          // Skip forwarding high-frequency token deltas to keep timeline clean
+          return;
+        } else if (
+          method === 'item/reasoning/textDelta' ||
+          method === 'item/reasoning/summaryTextDelta' ||
+          method === 'item/commandExecution/outputDelta' ||
+          method === 'item/fileChange/outputDelta'
+        ) {
+          return;
+        } else if (method === 'item/completed') {
+          const item = params.item || {};
+          if ((item.type === 'agentMessage' || item.type === 'agent_message') && typeof item.text === 'string') {
+            lastAgentText = item.text;
+          }
+        } else if (method === 'thread/tokenUsage/updated') {
+          const tu = params.tokenUsage || {};
+          const last = tu.last || tu.total || null;
+          if (last) {
+            latestUsage = {
+              input_tokens: last.inputTokens ?? last.input_tokens ?? 0,
+              cached_input_tokens: last.cachedInputTokens ?? last.cached_input_tokens ?? 0,
+              output_tokens: last.outputTokens ?? last.output_tokens ?? 0,
+              reasoning_output_tokens: last.reasoningOutputTokens ?? last.reasoning_output_tokens ?? 0,
+              ...(tu.modelContextWindow ? { model_context_window: tu.modelContextWindow } : {}),
+            };
+          }
+        }
+
+        callbacks?.onEvent?.(trimmed, msg);
+
+        if (method === 'turn/completed') {
+          const turnStatus = params.turn?.status || 'completed';
+          const turnErr = params.turn?.error?.message || null;
+          turnDoneResolve({
+            turnStatus,
+            turnErr,
+          });
+        }
+      }
+    };
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      stdoutBuffer += chunk;
+      let idx;
+      while ((idx = stdoutBuffer.indexOf('\n')) !== -1) {
+        const line = stdoutBuffer.slice(0, idx);
+        stdoutBuffer = stdoutBuffer.slice(idx + 1);
+        handleLine(line);
+      }
+    });
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      callbacks?.onStderr?.(chunk);
+    });
+
+    child.on('error', (err) => {
+      for (const entry of pendingRpc.values()) {
+        entry.reject(err);
+      }
+      pendingRpc.clear();
+      turnDoneReject(err);
+    });
+
+    child.on('close', (code) => {
+      if (stdoutBuffer.trim()) {
+        handleLine(stdoutBuffer);
+        stdoutBuffer = '';
+      }
+      for (const entry of pendingRpc.values()) {
+        entry.reject(new Error(`app-server exited with code ${code}`));
+      }
+      pendingRpc.clear();
+      turnDoneResolve({
+        turnStatus: cancelled ? 'interrupted' : code === 0 ? 'completed' : 'failed',
+        turnErr: null,
+        processExited: true,
+        exitCode: code,
+      });
+    });
+
+    const promise = (async () => {
+      await sendRpc('initialize', {
+        clientInfo: {
+          name: 'codex-orchestrator',
+          version: '0.2.0',
+        },
+        capabilities: {},
+      });
+      sendNotification('initialized', {});
+
+      const threadParams = {
+        cwd,
+        approvalPolicy: 'never',
+        sandbox,
+        ...(model ? { model } : {}),
+        ...(provider ? { modelProvider: provider } : {}),
+      };
+
+      let threadRes;
+      if (action === 'continue') {
+        threadRes = await sendRpc('thread/resume', {
+          ...threadParams,
+          threadId: initialThreadId,
+        });
+      } else if (action === 'fork') {
+        threadRes = await sendRpc('thread/fork', {
+          ...threadParams,
+          threadId: initialThreadId,
+        });
+      } else {
+        threadRes = await sendRpc('thread/start', threadParams);
+      }
+
+      const resolvedThreadId = threadRes?.thread?.id || threadRes?.threadId || activeThreadId;
+      if (resolvedThreadId) {
+        activeThreadId = resolvedThreadId;
+        // Emit synthetic thread.started if server didn't emit notification first
+        callbacks?.onEvent?.(
+          JSON.stringify({ method: 'thread/started', params: { thread: { id: resolvedThreadId } } }),
+          { method: 'thread/started', params: { thread: { id: resolvedThreadId } } },
+        );
+      }
+
+      let outputSchemaObj = undefined;
+      if (schemaPath && fs.existsSync(schemaPath)) {
+        try {
+          outputSchemaObj = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+        } catch {
+          outputSchemaObj = undefined;
+        }
+      }
+
+      if (action === 'review') {
+        const targetObj =
+          reviewSpec?.target === 'base' && reviewSpec?.baseBranch
+            ? { type: 'baseBranch', branch: reviewSpec.baseBranch }
+            : reviewSpec?.target === 'commit' && reviewSpec?.commitSha
+              ? { type: 'commit', sha: reviewSpec.commitSha, ...(reviewSpec?.title ? { title: reviewSpec.title } : {}) }
+              : { type: 'uncommittedChanges' };
+        const revRes = await sendRpc('review/start', {
+          threadId: activeThreadId,
+          target: targetObj,
+        });
+        if (revRes?.turn?.id) activeTurnId = revRes.turn.id;
+      } else {
+        const turnRes = await sendRpc('turn/start', {
+          threadId: activeThreadId,
+          input: [{ type: 'text', text: promptText }],
+          cwd,
+          ...(model ? { model } : {}),
+          ...(reasoningEffort ? { effort: reasoningEffort } : {}),
+          ...(outputSchemaObj ? { outputSchema: outputSchemaObj } : {}),
+        });
+        if (turnRes?.turn?.id) activeTurnId = turnRes.turn.id;
+      }
+
+      const done = await turnDonePromise;
+
+      // Close app-server cleanly now that turn completed
+      try {
+        child.stdin.end();
+      } catch {
+        // ignore
+      }
+      setTimeout(() => killProcessTree(child), 250).unref();
+
+      const finalAgentText = lastAgentText || deltaAgentText;
+      if (lastMessagePath && finalAgentText) {
+        try {
+          fs.writeFileSync(lastMessagePath, finalAgentText, 'utf8');
+        } catch {
+          // ignore
+        }
+      }
+
+      const exitCode =
+        cancelled || done.turnStatus === 'interrupted'
+          ? 130
+          : done.turnStatus === 'failed' || done.turnErr
+            ? 1
+            : 0;
+
+      const handback = parseHandbackFallback(lastMessagePath, finalAgentText, exitCode, cancelled);
+      if (done.turnErr && handback.status === 'completed') {
+        handback.status = 'failed';
+        handback.summary = done.turnErr;
+      }
+
+      return {
+        exitCode,
+        signal: null,
+        cancelled: cancelled || done.turnStatus === 'interrupted',
+        handback,
+        lastAgentText: finalAgentText,
+        usage: latestUsage,
+        leanInfo: prepared.leanInfo,
+      };
+    })();
+
+    return {
+      pid: child.pid,
+      promise,
+      leanInfo: prepared.leanInfo,
+      supportsLiveControl: true,
+      steer: async (message) => {
+        if (!activeThreadId || !activeTurnId) {
+          throw new Error('Cannot steer: threadId or turnId not yet initialized');
+        }
+        const ev = { method: 'orchestrator/steer', params: { threadId: activeThreadId, turnId: activeTurnId, message } };
+        callbacks?.onEvent?.(JSON.stringify(ev), ev);
+        return sendRpc('turn/steer', {
+          threadId: activeThreadId,
+          expectedTurnId: activeTurnId,
+          input: [{ type: 'text', text: message }],
+        });
+      },
+      interrupt: async () => {
+        cancelled = true;
+        if (activeThreadId && activeTurnId) {
+          try {
+            return await sendRpc('turn/interrupt', {
+              threadId: activeThreadId,
+              turnId: activeTurnId,
+            });
+          } catch {
+            // fallback to kill
+          }
+        }
+        killProcessTree(child);
+        return { interrupted: true };
+      },
+      compact: async () => {
+        if (!activeThreadId) {
+          throw new Error('Cannot compact: threadId not yet initialized');
+        }
+        return sendRpc('thread/compact/start', { threadId: activeThreadId });
+      },
+      cancel: () => {
+        cancelled = true;
+        if (activeThreadId && activeTurnId) {
+          void sendRpc('turn/interrupt', {
+            threadId: activeThreadId,
+            turnId: activeTurnId,
+          }).catch(() => {});
+        }
+        setTimeout(() => killProcessTree(child), 200).unref();
+      },
+    };
+  }
+
+  startRun(spec, callbacks) {
+    return this._runAppServerSession({ ...spec, action: 'run', callbacks });
+  }
+
+  startContinue(spec, callbacks) {
+    return this._runAppServerSession({ ...spec, action: 'continue', callbacks });
+  }
+
+  startFork(spec, callbacks) {
+    return this._runAppServerSession({ ...spec, action: 'fork', callbacks });
+  }
+
+  startReview(spec, callbacks) {
+    return this._runAppServerSession({
+      ...spec,
+      action: 'review',
+      reviewSpec: {
+        target: spec.target,
+        baseBranch: spec.baseBranch,
+        commitSha: spec.commitSha,
+        title: spec.title,
+      },
+      callbacks,
+    });
+  }
+}

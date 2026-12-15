@@ -1,0 +1,20 @@
+{
+  "name": "codex-orchestrator",
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Zero-dependency Node.js 22 ESM MCP Server & Antigravity Plugin wrapping Codex CLI as an Orchestrator-style subagent with full execution traceability.",
+  "license": "MIT",
+  "homepage": "https://github.com/LLK-LL/antigravity-codex-orchestrator",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LLK-LL/antigravity-codex-orchestrator.git"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/*.test.mjs",
+    "install-plugin": "node scripts/install-plugin.mjs"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "codex-orchestrator",
+  "displayName": "Codex Orchestrator",
+  "version": "0.2.0",
+  "description": "Invoke Codex CLI as an orchestrated subagent with Lean Mode, Plan/Review handoffs, worktree isolation, live steering, and full searchable execution traces.",
+  "author": {
+    "name": "LLK-LL",
+    "url": "https://github.com/LLK-LL"
+  },
+  "homepage": "https://github.com/LLK-LL/antigravity-codex-orchestrator",
+  "repository": "https://github.com/LLK-LL/antigravity-codex-orchestrator",
+  "suggestedPrompts": [
+    "/codex-orchestrator Implement a feature with structured plan handoff and verification",
+    "/codex-orchestrator Run parallel Codex workers in isolated git worktrees and integrate diffs",
+    "/codex-orchestrator Audit or search past Codex subagent execution traces"
+  ]
+}
