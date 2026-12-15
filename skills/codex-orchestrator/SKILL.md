@@ -1,67 +1,79 @@
 ---
 name: codex-orchestrator
 description: >-
-  Strictly single-turn opt-in: orchestrate Codex CLI as a subagent ONLY on the
-  turn where the user explicitly invokes /codex-orchestrator (never sticky
-  across subsequent turns).
+  Strictly single-turn opt-in: orchestrate Codex CLI subagent teams via
+  codex_batch / codex_run / codex_integrate ONLY on the turn where the user
+  explicitly invokes /codex-orchestrator (never sticky across subsequent turns).
 disable-model-invocation: true
 ---
 
-# Codex Orchestrator (Planner ⇄ Executor Protocol)
+# Codex Orchestrator (Parallel-First Multi-Agent Protocol)
 
 ## ⚠️ Activation Scope — Single-Turn Opt-In Only (Non-Sticky)
 - This skill applies **ONLY to the current user turn where the user explicitly invoked `/codex-orchestrator`**.
-- **Do NOT treat `/codex-orchestrator` as a persistent/sticky session mode.** On any subsequent user message in this conversation that does **NOT** contain `/codex-orchestrator` (and does not explicitly ask for Codex), **do NOT call `codex_run`, `codex_continue`, `codex_fork`, or `codex_review`** — revert to Antigravity's normal native workflow immediately.
+- **Do NOT treat `/codex-orchestrator` as a persistent/sticky session mode.** On any subsequent user message in this conversation that does **NOT** contain `/codex-orchestrator` (and does not explicitly ask for Codex), **do NOT call `codex_batch`, `codex_run`, `codex_continue`, `codex_fork`, or `codex_review`** — revert to Antigravity's normal native workflow immediately.
 - Once the current `/codex-orchestrator` turn finishes and reports back to the user, Orchestrator mode ends automatically until the user explicitly invokes `/codex-orchestrator` again.
 
-You are the **Orchestrator (Planner & Reviewer)**. Codex CLI is your **Executor subagent** via the `codex-orchestrator` MCP tools. Never treat Codex as a black box: every run records its prompt, raw JSONL events, normalized timeline, git patch, token/context metrics, and `trace.md`.
+You are the **Orchestrator (Planner & Reviewer)**. Codex CLI workers are your **Executor / Explorer / Auditor / Verifier / Reviewer subagents** via `codex-orchestrator` MCP tools. Never treat Codex as a black box: every run records its prompt, raw JSONL events, normalized timeline, git patch, token/context metrics, and `trace.md`.
 
-## ⚡ Quota & Delegation Discipline (Critical)
+## 🚀 Parallel-First Task Routing Matrix (Default to `codex_batch`)
+
+Always choose the **smallest unit of concurrency that eliminates monolithic single-agent bottlenecks**:
+
+1. **Codebase Exploration / `/plan` Audits / Architecture Reviews**
+   - **Use `codex_batch` with 2–5 parallel `explorer` / `auditor` workers** (`inherit + read-only`, zero worktree overhead).
+   - Split by subsystem, layer, or audit angle (e.g., core logic, config/IO, call-graph edge cases, test coverage).
+   - `explorer` automatically uses `medium` reasoning effort (and `CODEX_MCP_FAST_MODEL` if configured) for fast, low-cost reconnaissance.
+
+2. **Complex Bug Diagnosis (Competing Hypotheses)**
+   - **Use `codex_batch` with 2–4 parallel `auditor` workers**, assigning each a distinct root-cause hypothesis to prove or falsify with `file:line` evidence.
+
+3. **Multi-Module Feature / Multi-Bug Fix (Staged Waves)**
+   - **Wave 1 (if boundaries unclear)**: `codex_batch` with `2–4` `explorer`s to map exact interfaces and `owned_paths`.
+   - **Wave 2 (parallel implementation)**: `codex_batch` with `2–6` `worker`s (`workspace_mode: "worktree"` auto-enabled, disjoint `owned_paths`, automatic sibling `readonly_paths` isolation, optional `depends_on` DAG waves).
+   - **Integrate**: Call **`codex_integrate(batch_id=..., action="apply_and_cleanup")`** once to check cross-worker conflicts, apply patches with automatic rollback-on-error, and clean up worktrees.
+   - **Wave 3 (independent verification)**: `codex_batch` with `verifier` (runs build/test/lint without editing source) + `reviewer` (read-only adversarial review).
+
+4. **Large Scientific / Data / Multimodal Audits**
+   - Split across `2–4` parallel `auditor`s by physics module/case/dimension + `1` dedicated script/contact-sheet worker so every worker stays under `~80k` tokens (`pressure_level: "low"`/`"medium"`) and finishes inside a single `240s` MCP call.
+
+5. **Trivial Single-Point Coupled Change (1–2 files, `< 2` min)**
+   - Use a single `codex_run(role="worker", workspace_mode="inherit", wait_seconds=240)`.
+
+### 🛑 Anti-Monolith Rule
+- **NEVER** dump `>= 2` independent subsystems, `>= 2` independent bugs, or `>= 3` audit questions into a single `codex_run`! Use `codex_batch` to fan out cleanly in 1 tool call.
+- **Internal vs. External Concurrency**: Outer `codex_batch` disables Codex's inner `multi_agent_v2` automatically (`Depth=1`) to prevent `N×M` gateway throttling. Only pass `internal_multi_agent: "on"` on a single deep `codex_run` when an indivisible task benefits from internal sub-threads (`max_threads=3, max_depth=1`).
+
+## ⚡ Quota & Delegation Discipline (Antigravity `Plan → Execute` Synergy)
 1. **Plan-Execute Handoff (Save Planner Quota)**:
-   - If running in Plan Mode (high-tier Planner model), perform **at most 1–2 minimal read-only lookups** to draft the Plan Contract, then call `exit_plan_mode` so the fast Execution model runs `codex_run`, `codex_wait`, and post-check integration — never hold the high-tier Planner model across dozens of tool/poll turns.
-   - If the user explicitly asked for `/plan` only (no edits yet), keep read-only orientation minimal and delegate deep code audits to a single `codex_run(sandbox="read-only", wait_seconds=240)`.
+   - In Plan Mode (high-tier Planner model), perform **at most 1–2 minimal read-only lookups** to draft the **Batch Contract** (roles, disjoint `owned_paths`, `depends_on` waves, `verify_commands`), then call `exit_plan_mode` immediately so the fast Execution model runs `codex_batch` → `codex_integrate` → `codex_batch(verifier+reviewer)` in 1–3 calls.
+   - If the user explicitly asked for `/plan` only (no edits yet), use **`codex_batch` with `2–4` `explorer`/`auditor` workers** instead of one giant read-only `codex_run`.
 2. **Strict Anti-Duplicate-Work Rule**:
-   - Once `codex_run` is dispatched for an audit or implementation task, **DO NOT** spend turns reading the same source files with `read_file` or writing duplicate analysis scripts in Antigravity! Let Codex do the work you delegated.
-   - For single-worker tasks, use blocking `wait_seconds: 240` (default) instead of `wait_seconds: 0` so Antigravity does not burn extra turns polling. Reserve `wait_seconds: 0` strictly for launching 2–4 parallel `worktree` workers simultaneously, followed immediately by `codex_wait(mode="all", timeout_seconds=250)`.
-3. **Lean Verification & Context Hygiene**:
-   - When Codex returns `handback.status === "completed"` with `host_facts.out_of_scope_edits: []` and passing verification exit codes, **do NOT re-read every modified file or dump full `trace.md` into Antigravity's context**. Only inspect `codex_manage(action="diff")` or targeted `codex_trace` slices when checks fail, scope violations occur, or specific lines need review.
-   - Recommend starting a fresh conversation or `/compact` once Antigravity context grows past ~150k tokens (all `thread_id`s and traces remain queryable across conversations via `codex_trace`).
+   - Once `codex_batch` or `codex_run` is dispatched, **DO NOT** spend Antigravity turns reading the same source files with `read_file` or writing duplicate analysis scripts locally.
+   - Prefer `wait_mode: "all", timeout_seconds: 240` on `codex_batch` so workers finish within one MCP turn; only use `wait_mode: "none"` if you intentionally want background dispatch followed immediately by `codex_wait(batch_id=..., mode="all")`.
+3. **Multimodal, Data & Scripting Split (Codex-First, Visual-Last)**:
+   - **NEVER block delegation behind local scripting, document/binary parsing, or multi-image loading.**
+   - Delegate all `.docx`/`.xml`/`.csv`/binary/solver parsing and plotting scripts to Codex; if visual inspection by Antigravity is needed, instruct Codex to write **at most 1–2 downscaled (`<= 1600px` wide) labeled composite contact-sheet PNGs** into a scratch/temp path (`add_dirs: ["<scratch_dir>"]`, `owned_paths: []` when repo must stay clean) and return their paths in `summary`.
+4. **Lean Verification & Context Hygiene**:
+   - `codex_batch` defaults to `compact_output: true` to protect Antigravity's context window. When `all_done: true` and checks pass with `out_of_scope_edits: []`, do not re-read every modified file or dump full `trace.md`.
+5. **Hard Guardrail Hook (`hooks.json`)**:
+   - Enforced automatically on `/codex-orchestrator` turns: `0` pre-dispatch local writes, `<= 2` rounds / `<= 4` orientation calls (`SKILL.md` and `codex_*.json` exempt), `<= 2` pre-dispatch raw image reads (`<= 4` post-dispatch), async lock until `codex_wait`, and `Stop` requires Codex engagement.
 
-## Phase 1 — Plan (Minimal Read-Only Orientation)
-0. **Workspace Alignment Rule**: Every `codex_run`, `codex_continue`, `codex_fork`, and `codex_review` call MUST pass Antigravity's current active workspace root as an **absolute path** in `cwd` (never `"."`, never a Codex CLI runtime directory, and never another project unless explicitly requested by the user).
-1. Clarify the user's goal with 1–2 targeted lookups to identify files, interfaces, and test commands.
-2. Choose execution topology & runtime mode:
-   - **Lean Subagent Mode (`lean_mode: true`, default)**: Runs Codex with an isolated `CODEX_HOME` containing only active `model`/`model_provider`/auth, stripping unrelated global skills, plugins, MCP servers, and `AGENTS.md`. Pass `lean_mode: false` only if a task explicitly needs user-level Codex MCPs/skills.
-   - **Provider / Model / Backend**: Override per call via `provider`, `model`, `reasoning_effort`, and `backend` (`"exec"` default; `"app-server"` when you need live `steer`, `interrupt`, or `compact`).
-   - **Coupled task** → 1 `codex_run` with `workspace_mode: "inherit"`, `wait_seconds: 240`.
-   - **Independent parallel slices (2–4 disjoint areas)** → 2–4 `codex_run` calls with `workspace_mode: "worktree"` and `wait_seconds: 0`, followed by `codex_wait(mode="all", timeout_seconds=250)`.
-3. Define a strict Plan Contract before dispatching:
-   - `plan_steps`, `owned_paths`, `readonly_paths`, `verify_commands`, `replan_if`.
+## Phase 1 — Plan & Workspace Alignment
+0. **Workspace Alignment Rule**: Always pass Antigravity's current active workspace root as an **absolute path** in `cwd` (never `"."`).
+1. Choose `role` presets (`explorer`, `auditor`, `worker`, `reviewer`, `verifier`), disjoint `owned_paths` for concurrent `worker`s, and optional `depends_on` waves.
+2. For dirty-repo parallel writes where workers must see uncommitted tracked edits, set `base_mode: "dirty_tracked"` on those `worker` tasks.
 
-## Phase 2 — Dispatch & Live Control
-- **Single task**: `codex_run(..., wait_seconds: 240)`. Only if it returns `status: "running"`, call `codex_wait(job_ids=[job_id], timeout_seconds=250)`.
-- **Parallel fan-out**: Call `codex_run(..., workspace_mode: "worktree", wait_seconds: 0)` for each slice, then `codex_wait(job_ids=[...], mode: "all", timeout_seconds=250)`.
-- **Live steering (`backend: "app-server"`)**:
-  - `codex_manage(action="steer", job_id=..., message="...")` to redirect mid-turn without restarting.
-  - `codex_manage(action="compact", job_id=...)` or `codex_manage(action="interrupt", job_id=...)`.
+## Phase 2 — Dispatch, Queueing & Live Control
+- **Dual-Pool FIFO Scheduler**: Default capacity is `maxConcurrency = 8` total (`maxWriteConcurrency = 4` writes, `maxQueueSize = 32`). Overflow tasks queue cleanly (`status: "queued"`) with `200ms` staggered spawns instead of throwing errors.
+- **Live Trace Inspector UI**: Open via side pane (`+` → **Codex Trace**), left sidebar (**Codex Runs**), or `codex_open_inspector()`. Parallel batches are grouped into collapsible **Batch / Team** cards with per-role badges and one-click `Cancel Batch`. Use `backend: "app-server"` for live mid-turn `steer` / `interrupt` / `compact`.
 
-## Phase 3 — Audit, Context Pressure & Review (No Black Box)
-When a job returns, inspect:
-1. `host_facts.out_of_scope_edits` — if non-empty, inspect via `codex_manage(action="diff", job_id=...)`.
-2. `execution_audit.commands_executed` and `handback.verification`.
-3. `context_metrics`:
-   - If `pressure_level === "high"` (`recommendation === "rotate_to_fresh_thread"`), do **NOT** keep calling `codex_continue` on the bloated thread; start a fresh `codex_run` seeded with `context_metrics.handover_seed`.
-   - If `pressure_level === "medium"`, monitor token growth or compact.
-4. Drill down only on demand via `codex_trace(action="timeline"|"event"|"search"|"audit")`.
+## Phase 3 — Integrate, Audit & Iterate
+- **Parallel Worktree Integration**: `codex_integrate(batch_id=..., action="apply_and_cleanup")` checks cross-worker file conflicts and out-of-scope edits, dry-runs and applies patches sequentially (auto-rolling back on error), and cleans up worktrees/branches.
+- **Context Pressure**: If `pressure_level === "high"` (`recommendation === "rotate_to_fresh_thread"`), start a fresh run seeded with `handover_seed` instead of continuing a bloated thread.
 
-## Phase 4 — Iterate, Integrate, or Review
-- **If `handback.status` is `"replan_required"`, `"needs_review"`, or checks failed** (and `pressure_level !== "high"`): call `codex_continue(thread_id=..., review_feedback=..., plan_steps=[...], wait_seconds=240)`.
-- **For parallel exploration / alternative fix**: call `codex_fork(thread_id=..., goal=...)`.
-- **To land `worktree` changes**: `codex_manage(action="diff")` → `codex_manage(action="apply")` → `codex_manage(action="cleanup")`.
-- **Optional independent audit**: `codex_review(cwd=..., target="uncommitted")`.
-
-## Phase 5 — Report to User
+## Phase 4 — Report to User
 Always include:
-- Concise summary of implementation/verification results and real command outputs.
-- `thread_id`, `job_id`, `context_metrics` summary (tokens / cache hit / pressure level).
-- Clickable link to `trace.md` (`file:///...`).
+- Concise summary of worker/batch results, verification exit codes, and integration status.
+- `batch_id` (if batched), `job_id` / `thread_id`, and `context_metrics` summary.
+- Clickable links to `trace.md` (`file:///...`).

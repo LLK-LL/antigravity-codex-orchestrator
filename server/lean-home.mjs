@@ -1,6 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const _lastSyncCache = new Map();
+
+export function clearLeanSyncCache() {
+  _lastSyncCache.clear();
+}
 
 const TOP_LEVEL_WHITELIST = new Set([
   'model_provider',
@@ -9,6 +16,8 @@ const TOP_LEVEL_WHITELIST = new Set([
   'chatgpt_base_url',
   'model_reasoning_effort',
   'model_reasoning_summary',
+  'show_raw_agent_reasoning',
+  'hide_agent_reasoning',
   'cli_auth_credentials_store',
   'model_catalog_json',
   'model_context_window',
@@ -83,19 +92,33 @@ function parseTomlStringValue(line) {
   return m ? m[2] : null;
 }
 
+function normalizeWindowsSandboxMode(rawMode) {
+  const mode = String(rawMode ?? '').trim().toLowerCase();
+  if (mode === 'elevated' || mode === 'preserve' || mode === 'off' || mode === 'unelevated') {
+    return mode;
+  }
+  return 'unelevated';
+}
+
 /**
  * Strip heavy MCP servers, plugins, marketplaces, skills.config, hooks, desktop,
  * tui, and notify hooks from config.toml while preserving model, model_provider,
- * openai_base_url, model_catalog_json, and all [model_providers.*] sections verbatim.
+ * openai_base_url, model_catalog_json, [model_providers.*], and [windows] sections.
  */
-export function extractMinimalToml(rawToml = '') {
+export function extractMinimalToml(rawToml = '', options = {}) {
+  const platform = options.platform ?? process.platform;
+  const requestedWindowsSandbox = normalizeWindowsSandboxMode(
+    options.windowsSandbox ?? process.env.CODEX_MCP_WINDOWS_SANDBOX,
+  );
   const lines = String(rawToml).split(/\r?\n/);
   const outputLines = [];
+  const windowsSectionLines = [];
   let currentSection = null; // null = top-level
   let keepCurrentSection = true;
   let inMultilineTopKey = false;
   let bracketDepth = 0;
   let catalogFile = null;
+  let sourceWindowsSandbox = null;
 
   let strippedMcpServers = 0;
   let strippedPlugins = 0;
@@ -114,6 +137,8 @@ export function extractMinimalToml(rawToml = '') {
       if (sectionName === 'model_providers' || sectionName.startsWith('model_providers.')) {
         keepCurrentSection = true;
         outputLines.push(line);
+      } else if (sectionName === 'windows') {
+        keepCurrentSection = true;
       } else {
         keepCurrentSection = false;
         if (sectionName.startsWith('mcp_servers.')) {
@@ -169,9 +194,41 @@ export function extractMinimalToml(rawToml = '') {
       continue;
     }
 
+    if (currentSection === 'windows') {
+      if (!trimmed || trimmed.startsWith('#')) {
+        continue;
+      }
+      const key = parseTopLevelKey(line);
+      if (key === 'sandbox') {
+        sourceWindowsSandbox = parseTomlStringValue(line);
+      } else {
+        windowsSectionLines.push(line);
+      }
+      continue;
+    }
+
     if (keepCurrentSection) {
       outputLines.push(line);
     }
+  }
+
+  let effectiveWindowsSandbox = null;
+  if (platform === 'win32') {
+    if (requestedWindowsSandbox !== 'off') {
+      effectiveWindowsSandbox =
+        requestedWindowsSandbox === 'preserve'
+          ? (sourceWindowsSandbox || 'unelevated')
+          : requestedWindowsSandbox;
+      outputLines.push('', '[windows]', `sandbox = "${effectiveWindowsSandbox}"`, ...windowsSectionLines);
+    } else if (windowsSectionLines.length > 0) {
+      outputLines.push('', '[windows]', ...windowsSectionLines);
+    }
+  } else if (windowsSectionLines.length > 0 || sourceWindowsSandbox) {
+    outputLines.push('', '[windows]');
+    if (sourceWindowsSandbox) {
+      outputLines.push(`sandbox = "${sourceWindowsSandbox}"`);
+    }
+    outputLines.push(...windowsSectionLines);
   }
 
   outputLines.push('', '[features]', 'omit_skill_descriptions = true', '');
@@ -179,10 +236,12 @@ export function extractMinimalToml(rawToml = '') {
   return {
     toml: outputLines.join('\n').replace(/\n{3,}/g, '\n\n').trimStart(),
     catalogFile,
+    windows_sandbox: effectiveWindowsSandbox,
     stats: {
       stripped_mcp_servers: strippedMcpServers,
       stripped_plugins: strippedPlugins,
       stripped_skill_configs: strippedSkillConfigs,
+      windows_sandbox: effectiveWindowsSandbox,
     },
   };
 }
@@ -206,14 +265,64 @@ function writeFileIfChanged(targetPath, content) {
     }
   }
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, content, 'utf8');
+  const tmpPath = `${targetPath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // ignore
+    }
+    if (err && (err.code === 'EPERM' || err.code === 'EXDEV' || err.code === 'EBUSY')) {
+      fs.writeFileSync(targetPath, content, 'utf8');
+    } else {
+      throw err;
+    }
+  }
+}
+
+function getFileMtimeMs(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return fs.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 /**
  * Sync minimal provider/model/auth/catalog configuration from sourceCodexHome into leanCodexHome
  * without ever modifying sourceCodexHome or copying skills, plugins, or AGENTS.md.
  */
-export function syncLeanCodexHome({ sourceCodexHome, leanCodexHome }) {
+export function syncLeanCodexHome({
+  sourceCodexHome,
+  leanCodexHome,
+  platform = process.platform,
+  windowsSandbox = process.env.CODEX_MCP_WINDOWS_SANDBOX,
+  skipIfFreshMs = 0,
+} = {}) {
+  const srcConfigPath = path.join(sourceCodexHome, 'config.toml');
+  const srcAuthPath = path.join(sourceCodexHome, 'auth.json');
+  const leanConfigPath = path.join(leanCodexHome, 'config.toml');
+  const cacheKey = `${path.resolve(sourceCodexHome)}=>${path.resolve(leanCodexHome)}:${platform}:${String(windowsSandbox ?? '')}`;
+  const configMtimeMs = getFileMtimeMs(srcConfigPath);
+  const authMtimeMs = getFileMtimeMs(srcAuthPath);
+
+  if (skipIfFreshMs > 0) {
+    const cached = _lastSyncCache.get(cacheKey);
+    if (
+      cached &&
+      Date.now() - cached.syncedAtMs <= skipIfFreshMs &&
+      cached.configMtimeMs === configMtimeMs &&
+      cached.authMtimeMs === authMtimeMs &&
+      (configMtimeMs === null || fs.existsSync(leanConfigPath))
+    ) {
+      return cached.result;
+    }
+  }
+
   fs.mkdirSync(leanCodexHome, { recursive: true });
   fs.mkdirSync(path.join(leanCodexHome, 'skills'), { recursive: true });
   fs.mkdirSync(path.join(leanCodexHome, 'plugins'), { recursive: true });
@@ -230,17 +339,32 @@ export function syncLeanCodexHome({ sourceCodexHome, leanCodexHome }) {
     stripped_skill_configs: 0,
   };
   let catalogFile = null;
+  let windowsSandboxMode = null;
 
-  const srcConfigPath = path.join(sourceCodexHome, 'config.toml');
   if (fs.existsSync(srcConfigPath)) {
     const rawToml = fs.readFileSync(srcConfigPath, 'utf8');
-    const extracted = extractMinimalToml(rawToml);
+    const extracted = extractMinimalToml(rawToml, { platform, windowsSandbox });
     stats = extracted.stats;
     catalogFile = extracted.catalogFile;
-    writeFileIfChanged(path.join(leanCodexHome, 'config.toml'), extracted.toml);
+    windowsSandboxMode = extracted.windows_sandbox;
+    writeFileIfChanged(leanConfigPath, extracted.toml);
   }
 
-  const srcAuthPath = path.join(sourceCodexHome, 'auth.json');
+  if (windowsSandboxMode === 'elevated') {
+    const srcSandboxDir = path.join(sourceCodexHome, '.sandbox');
+    const leanSandboxDir = path.join(leanCodexHome, '.sandbox');
+    for (const markerName of ['setup_marker.json', 'deny_read_acl_state.json']) {
+      const srcMarker = path.join(srcSandboxDir, markerName);
+      if (fs.existsSync(srcMarker)) {
+        try {
+          writeFileIfChanged(path.join(leanSandboxDir, markerName), fs.readFileSync(srcMarker, 'utf8'));
+        } catch {
+          // ignore unreadable marker
+        }
+      }
+    }
+  }
+
   const leanAuthPath = path.join(leanCodexHome, 'auth.json');
   if (fs.existsSync(srcAuthPath)) {
     const authContent = fs.readFileSync(srcAuthPath, 'utf8');
@@ -270,10 +394,11 @@ export function syncLeanCodexHome({ sourceCodexHome, leanCodexHome }) {
     }
   }
 
-  return {
+  const result = {
     lean_codex_home: leanCodexHome,
     source_codex_home: sourceCodexHome,
     catalog_file: catalogFile,
+    windows_sandbox: windowsSandboxMode,
     stripped: {
       skills_dirs: countEntries(path.join(sourceCodexHome, 'skills')),
       plugin_dirs: countEntries(path.join(sourceCodexHome, 'plugins')),
@@ -282,4 +407,13 @@ export function syncLeanCodexHome({ sourceCodexHome, leanCodexHome }) {
       skill_configs: stats.stripped_skill_configs,
     },
   };
+
+  _lastSyncCache.set(cacheKey, {
+    syncedAtMs: Date.now(),
+    configMtimeMs,
+    authMtimeMs,
+    result,
+  });
+
+  return result;
 }

@@ -40,14 +40,23 @@ function normalizeUsage(u) {
   };
 }
 
+export function joinTextParts(val) {
+  if (typeof val === 'string') return val;
+  if (!Array.isArray(val)) return '';
+  return val
+    .map((p) => (typeof p === 'string' ? p : (p?.text || '')))
+    .filter(Boolean)
+    .join('\n');
+}
+
 function normalizeItemPayload(rawType, phase, item) {
   const itemType = item.type || 'unknown_item';
   const itemId = item.id || null;
 
   if (itemType === 'reasoning') {
-    const summaryArr = Array.isArray(item.summary) ? item.summary.join(' ') : (item.summary || '');
-    const contentArr = Array.isArray(item.content) ? item.content.join(' ') : '';
-    const text = item.text || summaryArr || contentArr || '';
+    const summaryText = joinTextParts(item.summary);
+    const contentText = joinTextParts(item.content);
+    const text = item.text || summaryText || contentText || '';
     return {
       category: 'reasoning',
       phase,
@@ -107,13 +116,23 @@ function normalizeItemPayload(rawType, phase, item) {
 
   if (itemType === 'web_search' || itemType === 'webSearch') {
     const query = item.query || '';
+    const actionType = item.action?.type || null;
+    const url = item.action?.url || null;
+    let actionDetail = query || actionType || '';
+    if (actionType === 'open_page' && url) {
+      actionDetail = `open_page ${url}`;
+    } else if (actionType === 'find_in_page' && url) {
+      actionDetail = `find_in_page ${query} @ ${url}`;
+    }
     return {
       category: 'web_search',
       phase,
       item_id: itemId,
       raw_type: `${rawType}:${itemType}`,
       query,
-      summary: `Web search: ${truncateText(query, 180)}`,
+      ...(actionType ? { action_type: actionType } : {}),
+      ...(url ? { url } : {}),
+      summary: `Web search: ${truncateText(actionDetail, 180)}`,
     };
   }
 
@@ -122,6 +141,7 @@ function normalizeItemPayload(rawType, phase, item) {
     return {
       category: 'agent_message',
       phase,
+      ...(item.phase ? { message_phase: item.phase } : {}),
       item_id: itemId,
       raw_type: `${rawType}:${itemType}`,
       text_excerpt: truncateText(text, 800),
@@ -138,6 +158,30 @@ function normalizeItemPayload(rawType, phase, item) {
       raw_type: `${rawType}:${itemType}`,
       items,
       summary: `Plan update (${items.length} items)`,
+    };
+  }
+
+  if (
+    itemType === 'collab_agent_tool_call' ||
+    itemType === 'collabToolCall' ||
+    itemType === 'spawn_agent' ||
+    itemType === 'subagent_call' ||
+    itemType === 'wait_agent'
+  ) {
+    const tool = item.tool || itemType;
+    const status = item.status || phase;
+    const targetThreadId = item.receiver_thread_id || item.thread_id || item.agent_id || null;
+    const promptExcerpt = truncateText(item.prompt || item.message || '', 300);
+    return {
+      category: 'subagent',
+      phase,
+      item_id: itemId,
+      raw_type: `${rawType}:${itemType}`,
+      tool,
+      status,
+      target_thread_id: targetThreadId,
+      prompt_excerpt: promptExcerpt,
+      summary: `Subagent [${tool} ${status}]: ${truncateText(item.prompt || item.message || targetThreadId || '', 180)}`,
     };
   }
 
@@ -331,8 +375,12 @@ export function normalizeCodexEvent(rawObj, seq, rawLine = seq, timestamp = new 
   };
 }
 
-export function buildExecutionAudit(timelineEvents = []) {
+export function buildExecutionAudit(timelineEvents = [], options = {}) {
+  const maxCommandChars = options.maxCommandChars ?? 240;
+  const maxCommands = options.maxCommands ?? 50;
   let reasoningSteps = 0;
+  let toolCallCount = 0;
+  let subagentCallCount = 0;
   const commandsExecuted = [];
   const fileChanges = [];
   const errors = [];
@@ -342,12 +390,18 @@ export function buildExecutionAudit(timelineEvents = []) {
     if (ev.category === 'reasoning' && ev.phase === 'completed') {
       reasoningSteps += 1;
     } else if (ev.category === 'command' && (ev.phase === 'completed' || ev.exit_code !== null)) {
+      toolCallCount += 1;
       commandsExecuted.push({
         seq: ev.seq,
-        command: ev.command,
+        command: truncateText(String(ev.command || '').replace(/\s+/g, ' ').trim(), maxCommandChars),
         exit_code: ev.exit_code,
         status: ev.status,
       });
+    } else if ((ev.category === 'web_search' || ev.category === 'mcp_tool') && ev.phase === 'completed') {
+      toolCallCount += 1;
+    } else if (ev.category === 'subagent' && ev.phase === 'completed') {
+      toolCallCount += 1;
+      subagentCallCount += 1;
     } else if (ev.category === 'file_change' && ev.phase === 'completed') {
       fileChanges.push({
         seq: ev.seq,
@@ -363,10 +417,35 @@ export function buildExecutionAudit(timelineEvents = []) {
     }
   }
 
+  const totalCommands = commandsExecuted.length;
+  const failedCommandCount = commandsExecuted.filter((c) => c.exit_code !== null && c.exit_code !== 0).length;
+  let keptCommands = commandsExecuted;
+  if (totalCommands > maxCommands) {
+    const failed = commandsExecuted.filter((c) => c.exit_code !== null && c.exit_code !== 0);
+    const bySeq = new Map();
+    for (const c of failed.slice(-maxCommands)) {
+      bySeq.set(c.seq, c);
+    }
+    for (let i = totalCommands - 1; i >= 0 && bySeq.size < maxCommands; i -= 1) {
+      const c = commandsExecuted[i];
+      if (!bySeq.has(c.seq)) {
+        bySeq.set(c.seq, c);
+      }
+    }
+    keptCommands = Array.from(bySeq.values()).sort((a, b) => a.seq - b.seq);
+  }
+
   return {
     total_events: timelineEvents.length,
     reasoning_steps: reasoningSteps,
-    commands_executed: commandsExecuted,
+    command_count: totalCommands,
+    failed_command_count: failedCommandCount,
+    tool_call_count: toolCallCount,
+    subagent_call_count: subagentCallCount,
+    ...(totalCommands > keptCommands.length
+      ? { commands_truncated_count: totalCommands - keptCommands.length }
+      : {}),
+    commands_executed: keptCommands,
     file_changes: fileChanges,
     errors,
     usage,

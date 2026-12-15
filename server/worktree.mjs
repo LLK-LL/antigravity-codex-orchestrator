@@ -15,6 +15,10 @@ async function runGit(args, cwd) {
   });
 }
 
+async function runReadOnlyGit(args, cwd) {
+  return runGit(['--no-optional-locks', '-c', 'core.quotepath=false', ...args], cwd);
+}
+
 function toPosix(p) {
   return String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -29,13 +33,13 @@ function statDirtyEntry(repoRoot, item) {
   }
 }
 
-export async function inspectRepo(cwd) {
+export async function inspectRepo(cwd, { includeStatus = true } = {}) {
   try {
-    const { stdout: topOut } = await runGit(['rev-parse', '--show-toplevel'], cwd);
+    const { stdout: topOut } = await runReadOnlyGit(['rev-parse', '--show-toplevel'], cwd);
     const repoRoot = path.resolve(topOut.trim());
     let headCommit = null;
     try {
-      const { stdout: headOut } = await runGit(['rev-parse', 'HEAD'], repoRoot);
+      const { stdout: headOut } = await runReadOnlyGit(['rev-parse', 'HEAD'], repoRoot);
       headCommit = headOut.trim();
     } catch {
       headCommit = null;
@@ -43,13 +47,24 @@ export async function inspectRepo(cwd) {
 
     let branch = null;
     try {
-      const { stdout: branchOut } = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
+      const { stdout: branchOut } = await runReadOnlyGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoRoot);
       branch = branchOut.trim();
     } catch {
       branch = null;
     }
 
-    const { stdout: statusOut } = await runGit(['status', '--porcelain=v1', '-uall'], repoRoot);
+    if (!includeStatus) {
+      return {
+        is_git_repo: true,
+        repo_root: repoRoot,
+        head_commit: headCommit,
+        branch,
+        dirty_files: [],
+        dirty_snapshot: null,
+      };
+    }
+
+    const { stdout: statusOut } = await runReadOnlyGit(['status', '--porcelain=v1', '-uall'], repoRoot);
     const parsed = statusOut
       .split(/\r?\n/)
       .filter(Boolean)
@@ -80,13 +95,32 @@ export async function inspectRepo(cwd) {
   }
 }
 
-export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEAD' }) {
+export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEAD', baseMode = 'head' }) {
   const worktreesRoot = path.join(stateDir, 'worktrees');
   fs.mkdirSync(worktreesRoot, { recursive: true });
   const worktreePath = path.join(worktreesRoot, jobId);
   const branchName = `codex-orch/${jobId}`;
 
-  await runGit(['worktree', 'add', '-b', branchName, worktreePath, baseRef], repoRoot);
+  let effectiveBaseRef = baseRef || 'HEAD';
+  let dirtySnapshotCommit = null;
+  let effectiveBaseMode = baseMode === 'dirty_tracked' ? 'dirty_tracked' : 'head';
+
+  if (effectiveBaseMode === 'dirty_tracked' && effectiveBaseRef === 'HEAD') {
+    try {
+      const { stdout: stashOut } = await runGit(['stash', 'create'], repoRoot);
+      const sha = stashOut.trim();
+      if (sha) {
+        effectiveBaseRef = sha;
+        dirtySnapshotCommit = sha;
+      } else {
+        effectiveBaseMode = 'head';
+      }
+    } catch {
+      effectiveBaseMode = 'head';
+    }
+  }
+
+  await runGit(['worktree', 'add', '-b', branchName, worktreePath, effectiveBaseRef], repoRoot);
 
   let baseCommit = null;
   try {
@@ -100,6 +134,8 @@ export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEA
     worktree_path: worktreePath,
     branch_name: branchName,
     base_commit: baseCommit,
+    base_mode: effectiveBaseMode,
+    dirty_snapshot_commit: dirtySnapshotCommit,
   };
 }
 
@@ -146,21 +182,61 @@ function buildUntrackedUnifiedDiff(relPath, absPath, maxFileBytes = MAX_UNTRACKE
   ].join('\n');
 }
 
+function unescapeGitQuotedPath(quoted) {
+  const bytes = [];
+  for (let i = 0; i < quoted.length; i += 1) {
+    const ch = quoted[i];
+    if (ch === '\\' && i + 1 < quoted.length) {
+      const next = quoted[i + 1];
+      if (next >= '0' && next <= '7') {
+        const octMatch = quoted.slice(i + 1, i + 4).match(/^[0-7]{1,3}/);
+        if (octMatch) {
+          bytes.push(Number.parseInt(octMatch[0], 8));
+          i += octMatch[0].length;
+          continue;
+        }
+      }
+      const escMap = { n: 10, r: 13, t: 9, b: 8, f: 12, a: 7, v: 11, '\\': 92, '"': 34 };
+      if (Object.prototype.hasOwnProperty.call(escMap, next)) {
+        bytes.push(escMap[next]);
+        i += 1;
+        continue;
+      }
+      bytes.push(...Buffer.from(next, 'utf8'));
+      i += 1;
+    } else {
+      bytes.push(...Buffer.from(ch, 'utf8'));
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
 function parsePorcelainLine(line) {
   const code = line.slice(0, 2);
   let filePath = line.slice(3).trim();
   if (filePath.includes(' -> ')) {
     filePath = filePath.split(' -> ').pop().trim();
   }
-  // Strip surrounding quotes if git quoted non-ASCII/spaces
   if (filePath.startsWith('"') && filePath.endsWith('"')) {
-    filePath = filePath.slice(1, -1);
+    filePath = unescapeGitQuotedPath(filePath.slice(1, -1));
   }
   let action = 'modified';
   if (code === '??' || code.includes('A')) action = 'created';
   else if (code.includes('D')) action = 'deleted';
   else if (code.includes('R')) action = 'renamed';
   return { code, path: toPosix(filePath), action };
+}
+
+async function runChunkedGitDiff(subArgs, cwd, paths) {
+  if (!Array.isArray(paths) || paths.length === 0) return '';
+  const CHUNK_SIZE = 80;
+  const chunks = [];
+  for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
+    const slice = paths.slice(i, i + CHUNK_SIZE);
+    const { stdout } = await runReadOnlyGit([...subArgs, '--', ...slice], cwd);
+    if (stdout) chunks.push(stdout);
+  }
+  return chunks.join(subArgs.includes('--stat') ? '\n' : '');
 }
 
 export async function captureChanges({
@@ -170,7 +246,7 @@ export async function captureChanges({
   maxFileBytes = MAX_UNTRACKED_DIFF_FILE_BYTES,
   maxTotalPatchBytes = MAX_TOTAL_PATCH_BYTES,
 }) {
-  const repoInfo = await inspectRepo(cwd);
+  const repoInfo = await inspectRepo(cwd, { includeStatus: false });
   if (!repoInfo.is_git_repo) {
     return {
       is_git_repo: false,
@@ -183,12 +259,13 @@ export async function captureChanges({
     };
   }
 
-  const { stdout: statusOut } = await runGit(['status', '--porcelain=v1', '-uall'], cwd);
+  const { stdout: statusOut } = await runReadOnlyGit(['status', '--porcelain=v1', '-uall'], cwd);
   const parsed = statusOut
     .split(/\r?\n/)
     .filter(Boolean)
     .map(parsePorcelainLine);
 
+  const hasBaseline = Boolean(baselineDirtySnapshot) || baselineDirtyFiles.length > 0;
   const baselineSet = new Set(baselineDirtyFiles.map(toPosix));
   const changedItems = parsed.filter((item) => {
     if (baselineDirtySnapshot) {
@@ -213,21 +290,27 @@ export async function captureChanges({
     };
   }
 
+  const changedTrackedPaths = changedItems.filter((item) => item.code !== '??').map((item) => item.path);
   let diffStat = '';
-  try {
-    const { stdout } = await runGit(['diff', '--stat'], cwd);
-    diffStat = stdout.trim();
-  } catch {
-    diffStat = '';
-  }
-
   let patchText = '';
   let patchTruncated = false;
-  try {
-    const { stdout } = await runGit(['diff'], cwd);
-    patchText = stdout;
-  } catch {
-    patchText = '';
+
+  if (changedTrackedPaths.length > 0) {
+    try {
+      diffStat = hasBaseline
+        ? (await runChunkedGitDiff(['diff', '--stat'], cwd, changedTrackedPaths)).trim()
+        : (await runReadOnlyGit(['diff', '--stat'], cwd)).stdout.trim();
+    } catch {
+      diffStat = '';
+    }
+
+    try {
+      patchText = hasBaseline
+        ? await runChunkedGitDiff(['diff'], cwd, changedTrackedPaths)
+        : (await runReadOnlyGit(['diff'], cwd)).stdout;
+    } catch {
+      patchText = '';
+    }
   }
 
   if (Buffer.byteLength(patchText, 'utf8') > maxTotalPatchBytes) {
@@ -348,8 +431,9 @@ function matchesAnyPattern(filePath, patterns) {
   return patterns.some((pat) => globToRegex(pat).test(norm));
 }
 
-export function checkOutOfScope(changedFiles = [], ownedPaths = [], readonlyPaths = []) {
+export function checkOutOfScope(changedFiles = [], ownedPaths = null, readonlyPaths = []) {
   const outOfScopeEdits = [];
+  const isReadOnlyOwned = Array.isArray(ownedPaths) && ownedPaths.length === 0;
   const hasOwned = Array.isArray(ownedPaths) && ownedPaths.length > 0;
   const hasReadonly = Array.isArray(readonlyPaths) && readonlyPaths.length > 0;
 
@@ -360,6 +444,13 @@ export function checkOutOfScope(changedFiles = [], ownedPaths = [], readonlyPath
       outOfScopeEdits.push({
         path: filePath,
         reason: 'Modified a path listed in readonly_paths',
+      });
+      continue;
+    }
+    if (isReadOnlyOwned) {
+      outOfScopeEdits.push({
+        path: filePath,
+        reason: 'Repository is read-only (owned_paths is empty [])',
       });
       continue;
     }
@@ -374,7 +465,89 @@ export function checkOutOfScope(changedFiles = [], ownedPaths = [], readonlyPath
   return { out_of_scope_edits: outOfScopeEdits };
 }
 
-export async function applyWorktreePatch({ repoRoot, patchPath }) {
+function isUnrestrictedPattern(pattern) {
+  const p = toPosix(pattern).replace(/\/+$/, '');
+  return !p || p === '.' || p === '*' || p === '**' || p === '**/*';
+}
+
+function stripPatternWildcardSuffix(pattern) {
+  const norm = toPosix(pattern).replace(/\/+$/, '');
+  const idx = norm.search(/[*?]/);
+  if (idx === -1) return norm;
+  return norm.slice(0, idx).replace(/\/+$/, '');
+}
+
+function patternsOverlap(p1, p2) {
+  if (isUnrestrictedPattern(p1) || isUnrestrictedPattern(p2)) return true;
+  const n1 = toPosix(p1).replace(/\/+$/, '');
+  const n2 = toPosix(p2).replace(/\/+$/, '');
+  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
+  if (fold(n1) === fold(n2)) return true;
+
+  const s1 = stripPatternWildcardSuffix(n1);
+  const s2 = stripPatternWildcardSuffix(n2);
+  if (s1 && globToRegex(n2).test(s1)) return true;
+  if (s2 && globToRegex(n1).test(s2)) return true;
+  if (globToRegex(n1).test(n2) || globToRegex(n2).test(n1)) return true;
+
+  return false;
+}
+
+/**
+ * Statically detect overlapping owned_paths between concurrent write-capable tasks.
+ * Tasks connected by a dependency edge (if reachable map is provided) are skipped.
+ */
+export function detectOwnedPathOverlaps(tasks = [], { areOrdered = null } = {}) {
+  const overlaps = [];
+  const writeTasks = tasks.filter((t) => t && t.sandbox !== 'read-only');
+
+  for (let i = 0; i < writeTasks.length; i += 1) {
+    for (let j = i + 1; j < writeTasks.length; j += 1) {
+      const a = writeTasks[i];
+      const b = writeTasks[j];
+      if (typeof areOrdered === 'function' && areOrdered(a.id, b.id)) {
+        continue;
+      }
+      const ownedA = Array.isArray(a.owned_paths) ? a.owned_paths : null;
+      const ownedB = Array.isArray(b.owned_paths) ? b.owned_paths : null;
+
+      if (ownedA && ownedA.length === 0) continue;
+      if (ownedB && ownedB.length === 0) continue;
+
+      if (!ownedA || !ownedB) {
+        overlaps.push({
+          taskA: a.id,
+          taskB: b.id,
+          patternA: ownedA ? ownedA.join(', ') : '(unrestricted)',
+          patternB: ownedB ? ownedB.join(', ') : '(unrestricted)',
+          reason: 'At least one concurrent write task has unrestricted owned_paths',
+        });
+        continue;
+      }
+
+      let found = false;
+      for (const pA of ownedA) {
+        for (const pB of ownedB) {
+          if (patternsOverlap(pA, pB)) {
+            overlaps.push({
+              taskA: a.id,
+              taskB: b.id,
+              patternA: pA,
+              patternB: pB,
+              reason: `Owned path "${pA}" overlaps with "${pB}"`,
+            });
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+    }
+  }
+  return overlaps;
+}
+
+export async function applyWorktreePatch({ repoRoot, patchPath, threeWay = false }) {
   if (!fs.existsSync(patchPath)) {
     return { applied: false, error: `Patch file not found: ${patchPath}` };
   }
@@ -383,16 +556,32 @@ export async function applyWorktreePatch({ repoRoot, patchPath }) {
     return { applied: true, diff_stat: '(empty patch — nothing to apply)' };
   }
 
+  let checkPassed = false;
   try {
     await runGit(['apply', '--check', patchPath], repoRoot);
+    checkPassed = true;
+  } catch (err) {
+    if (!threeWay) {
+      return {
+        applied: false,
+        error: `git apply --check failed: ${err.stderr || err.message}`,
+      };
+    }
+  }
+
+  try {
+    if (checkPassed) {
+      await runGit(['apply', patchPath], repoRoot);
+    } else {
+      await runGit(['apply', '--3way', patchPath], repoRoot);
+    }
   } catch (err) {
     return {
       applied: false,
-      error: `git apply --check failed: ${err.stderr || err.message}`,
+      error: `git apply${threeWay && !checkPassed ? ' --3way' : ''} failed: ${err.stderr || err.message}`,
     };
   }
 
-  await runGit(['apply', patchPath], repoRoot);
   let diffStat = '';
   try {
     const { stdout } = await runGit(['diff', '--stat'], repoRoot);
@@ -401,6 +590,158 @@ export async function applyWorktreePatch({ repoRoot, patchPath }) {
     diffStat = '';
   }
   return { applied: true, diff_stat: diffStat };
+}
+
+export function checkBatchPatchConflicts(jobs = []) {
+  const fileToJobs = new Map();
+  const outOfScopeJobs = [];
+
+  for (const job of jobs) {
+    const hostFacts = job.host_facts || {};
+    const changed = Array.isArray(hostFacts.changed_files) ? hostFacts.changed_files : [];
+    for (const entry of changed) {
+      const filePath = typeof entry === 'string' ? entry : entry?.path;
+      if (!filePath) continue;
+      const norm = process.platform === 'win32' ? toPosix(filePath).toLowerCase() : toPosix(filePath);
+      if (!fileToJobs.has(norm)) {
+        fileToJobs.set(norm, { displayPath: toPosix(filePath), job_ids: [] });
+      }
+      const bucket = fileToJobs.get(norm);
+      if (!bucket.job_ids.includes(job.job_id)) {
+        bucket.job_ids.push(job.job_id);
+      }
+    }
+    if (Array.isArray(hostFacts.out_of_scope_edits) && hostFacts.out_of_scope_edits.length > 0) {
+      outOfScopeJobs.push({
+        job_id: job.job_id,
+        worker_name: job.worker_name || null,
+        out_of_scope_edits: hostFacts.out_of_scope_edits,
+      });
+    }
+  }
+
+  const fileConflicts = [];
+  for (const entry of fileToJobs.values()) {
+    if (entry.job_ids.length > 1) {
+      fileConflicts.push({
+        path: entry.displayPath,
+        job_ids: entry.job_ids,
+      });
+    }
+  }
+
+  return {
+    ok: fileConflicts.length === 0 && outOfScopeJobs.length === 0,
+    file_conflicts: fileConflicts,
+    out_of_scope_jobs: outOfScopeJobs,
+  };
+}
+
+export async function dryRunBatchWorktreePatches({ repoRoot, jobs = [] }) {
+  const targets = jobs.filter((job) => {
+    const patchPath = job.patchPath || job.artifacts?.changes_patch;
+    if (!patchPath || !fs.existsSync(patchPath)) return false;
+    try {
+      return Boolean(fs.readFileSync(patchPath, 'utf8').trim());
+    } catch {
+      return false;
+    }
+  });
+  for (const job of targets) {
+    const patchPath = job.patchPath || job.artifacts?.changes_patch;
+    try {
+      await runGit(['apply', '--check', patchPath], repoRoot);
+    } catch (err) {
+      return {
+        ok: false,
+        failed_job_id: job.job_id,
+        error: `git apply --check failed for ${job.job_id}: ${err.stderr || err.message}`,
+      };
+    }
+  }
+  return { ok: true, checked_jobs: targets.map((j) => j.job_id) };
+}
+
+export async function applyBatchWorktreePatches({
+  repoRoot,
+  jobs = [],
+  threeWay = false,
+  rollbackOnError = true,
+}) {
+  const targets = jobs.filter((job) => {
+    const patchPath = job.patchPath || job.artifacts?.changes_patch;
+    if (!patchPath || !fs.existsSync(patchPath)) return false;
+    try {
+      return Boolean(fs.readFileSync(patchPath, 'utf8').trim());
+    } catch {
+      return false;
+    }
+  });
+
+  if (targets.length === 0) {
+    return { applied: true, applied_jobs: [], diff_stat: '(empty patches — nothing to apply)' };
+  }
+
+  if (!threeWay) {
+    for (const job of targets) {
+      const patchPath = job.patchPath || job.artifacts?.changes_patch;
+      try {
+        await runGit(['apply', '--check', patchPath], repoRoot);
+      } catch (err) {
+        return {
+          applied: false,
+          rolled_back: false,
+          applied_jobs: [],
+          failed_job_id: job.job_id,
+          error: `git apply --check failed for ${job.job_id}: ${err.stderr || err.message}`,
+        };
+      }
+    }
+  }
+
+  const appliedPatches = [];
+  for (const job of targets) {
+    const patchPath = job.patchPath || job.artifacts?.changes_patch;
+    const res = await applyWorktreePatch({ repoRoot, patchPath, threeWay });
+    if (!res.applied) {
+      const rollbackErrors = [];
+      let rolledBack = false;
+      if (rollbackOnError && appliedPatches.length > 0) {
+        rolledBack = true;
+        for (let i = appliedPatches.length - 1; i >= 0; i -= 1) {
+          const prev = appliedPatches[i];
+          try {
+            await runGit(['apply', '-R', prev.patchPath], repoRoot);
+          } catch (rbErr) {
+            rollbackErrors.push(`${prev.job_id}: ${rbErr.stderr || rbErr.message}`);
+          }
+        }
+      }
+      return {
+        applied: false,
+        rolled_back: rolledBack,
+        rollback_errors: rollbackErrors,
+        applied_jobs: [],
+        failed_job_id: job.job_id,
+        error: `Apply failed for ${job.job_id}: ${res.error}`,
+      };
+    }
+    appliedPatches.push({ job_id: job.job_id, patchPath });
+  }
+
+  let diffStat = '';
+  try {
+    const { stdout } = await runGit(['diff', '--stat'], repoRoot);
+    diffStat = stdout.trim();
+  } catch {
+    diffStat = '';
+  }
+
+  return {
+    applied: true,
+    applied_jobs: appliedPatches.map((p) => p.job_id),
+    diff_stat: diffStat,
+  };
 }
 
 export async function cleanupWorktree({ repoRoot, worktreePath, branchName }) {

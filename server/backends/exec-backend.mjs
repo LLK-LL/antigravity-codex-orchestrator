@@ -80,11 +80,12 @@ export class ExecBackend extends CodexBackend {
     this.config = config;
   }
 
-  _spawnCodex({ args, cwd, promptText, lastMessagePath, leanMode, stateDir, callbacks }) {
+  _spawnCodex({ args, cwd, promptText, lastMessagePath, leanMode, stateDir, skipLeanSync = false, callbacks }) {
     const prepared = prepareCodexSpawn({
       explicitBin: this.config.codexBin,
       leanMode: leanMode ?? this.config.defaultLeanMode ?? true,
       stateDir: stateDir ?? this.config.stateDir,
+      skipLeanSync,
     });
     const fullArgs = [...prepared.prefixArgs, ...args];
 
@@ -182,7 +183,7 @@ export class ExecBackend extends CodexBackend {
     };
   }
 
-  _buildCommonConfigArgs({ model, provider, profile, reasoningEffort, extraConfig }) {
+  _buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent = 'off', extraConfig }) {
     const args = [];
     if (profile) {
       args.push('-p', profile);
@@ -196,12 +197,63 @@ export class ExecBackend extends CodexBackend {
     if (reasoningEffort) {
       args.push('-c', `model_reasoning_effort="${reasoningEffort}"`);
     }
+    if (reasoningSummary && reasoningSummary !== 'off' && !hasConfigKey(extraConfig, 'model_reasoning_summary')) {
+      args.push('-c', `model_reasoning_summary="${reasoningSummary}"`);
+    }
+    if (showRawReasoning && !hasConfigKey(extraConfig, 'show_raw_agent_reasoning')) {
+      args.push('-c', 'show_raw_agent_reasoning=true');
+    }
+    if (internalMultiAgent === 'on') {
+      if (!hasConfigKey(extraConfig, 'features.multi_agent_v2')) {
+        args.push('-c', 'features.multi_agent_v2=true');
+      }
+      if (!hasConfigKey(extraConfig, 'agents.max_threads')) {
+        args.push('-c', 'agents.max_threads=3');
+      }
+      if (!hasConfigKey(extraConfig, 'agents.max_depth')) {
+        args.push('-c', 'agents.max_depth=1');
+      }
+    } else {
+      if (!hasConfigKey(extraConfig, 'features.multi_agent')) {
+        args.push('-c', 'features.multi_agent=false');
+      }
+      if (!hasConfigKey(extraConfig, 'features.multi_agent_v2')) {
+        args.push('-c', 'features.multi_agent_v2=false');
+      }
+    }
     if (Array.isArray(extraConfig)) {
       for (const kv of extraConfig) {
         args.push('-c', kv);
       }
     }
     return args;
+  }
+
+  _appendSandboxArgs(args, { sandbox, approveForMe, extraConfig, supportsSandboxFlag }) {
+    if (supportsSandboxFlag) {
+      if (approveForMe && sandbox === 'workspace-write') {
+        args.push('--approve-for-me');
+      } else {
+        if (sandbox) {
+          args.push('-s', sandbox);
+        }
+        if (!hasConfigKey(extraConfig, 'approval_policy')) {
+          args.push('-c', 'approval_policy="never"');
+        }
+      }
+      return;
+    }
+
+    if (sandbox === 'danger-full-access') {
+      args.push('--dangerously-bypass-approvals-and-sandbox');
+      return;
+    }
+    if (sandbox && !hasConfigKey(extraConfig, 'sandbox_mode')) {
+      args.push('-c', `sandbox_mode="${sandbox}"`);
+    }
+    if (!hasConfigKey(extraConfig, 'approval_policy')) {
+      args.push('-c', 'approval_policy="never"');
+    }
   }
 
   startRun(spec, callbacks) {
@@ -211,6 +263,7 @@ export class ExecBackend extends CodexBackend {
       schemaPath,
       lastMessagePath,
       sandbox = 'workspace-write',
+      addDirs = [],
       approveForMe = true,
       skipGitRepoCheck = false,
       model,
@@ -219,6 +272,10 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       reasoningEffort,
+      reasoningSummary,
+      showRawReasoning,
+      internalMultiAgent,
+      skipLeanSync,
       extraConfig,
     } = spec;
 
@@ -229,18 +286,18 @@ export class ExecBackend extends CodexBackend {
       '--output-schema', schemaPath,
       '-o', lastMessagePath,
     ];
-    if (approveForMe && sandbox === 'workspace-write') {
-      args.push('--approve-for-me');
-    } else {
-      args.push('-s', sandbox);
-      if (!hasConfigKey(extraConfig, 'approval_policy')) {
-        args.push('-c', 'approval_policy="never"');
+    this._appendSandboxArgs(args, { sandbox, approveForMe, extraConfig, supportsSandboxFlag: true });
+    if (Array.isArray(addDirs)) {
+      for (const dir of addDirs) {
+        if (typeof dir === 'string' && dir.trim()) {
+          args.push('--add-dir', dir.trim());
+        }
       }
     }
     if (skipGitRepoCheck) {
       args.push('--skip-git-repo-check');
     }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, extraConfig }));
+    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push('-');
 
     return this._spawnCodex({
@@ -250,6 +307,7 @@ export class ExecBackend extends CodexBackend {
       lastMessagePath,
       leanMode,
       stateDir,
+      skipLeanSync,
       callbacks,
     });
   }
@@ -261,6 +319,7 @@ export class ExecBackend extends CodexBackend {
       promptText,
       schemaPath,
       lastMessagePath,
+      sandbox,
       skipGitRepoCheck = false,
       model,
       provider,
@@ -268,6 +327,10 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       reasoningEffort,
+      reasoningSummary,
+      showRawReasoning,
+      internalMultiAgent,
+      skipLeanSync,
       extraConfig,
     } = spec;
 
@@ -281,10 +344,8 @@ export class ExecBackend extends CodexBackend {
     if (skipGitRepoCheck) {
       args.push('--skip-git-repo-check');
     }
-    if (!hasConfigKey(extraConfig, 'approval_policy')) {
-      args.push('-c', 'approval_policy="never"');
-    }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, extraConfig }));
+    this._appendSandboxArgs(args, { sandbox, approveForMe: false, extraConfig, supportsSandboxFlag: false });
+    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push(threadId, '-');
 
     return this._spawnCodex({
@@ -294,6 +355,7 @@ export class ExecBackend extends CodexBackend {
       lastMessagePath,
       leanMode,
       stateDir,
+      skipLeanSync,
       callbacks,
     });
   }
@@ -305,6 +367,7 @@ export class ExecBackend extends CodexBackend {
       promptText,
       schemaPath,
       lastMessagePath,
+      sandbox,
       skipGitRepoCheck = false,
       model,
       provider,
@@ -312,6 +375,10 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       reasoningEffort,
+      reasoningSummary,
+      showRawReasoning,
+      internalMultiAgent,
+      skipLeanSync,
       extraConfig,
     } = spec;
 
@@ -325,10 +392,8 @@ export class ExecBackend extends CodexBackend {
     if (skipGitRepoCheck) {
       args.push('--skip-git-repo-check');
     }
-    if (!hasConfigKey(extraConfig, 'approval_policy')) {
-      args.push('-c', 'approval_policy="never"');
-    }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, extraConfig }));
+    this._appendSandboxArgs(args, { sandbox, approveForMe: false, extraConfig, supportsSandboxFlag: false });
+    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push(threadId, '-');
 
     return this._spawnCodex({
@@ -338,6 +403,7 @@ export class ExecBackend extends CodexBackend {
       lastMessagePath,
       leanMode,
       stateDir,
+      skipLeanSync,
       callbacks,
     });
   }
@@ -358,6 +424,10 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       reasoningEffort,
+      reasoningSummary,
+      showRawReasoning,
+      internalMultiAgent,
+      skipLeanSync,
       extraConfig,
     } = spec;
 
@@ -383,7 +453,7 @@ export class ExecBackend extends CodexBackend {
     if (!hasConfigKey(extraConfig, 'approval_policy')) {
       args.push('-c', 'approval_policy="never"');
     }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, extraConfig }));
+    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     if (promptText && promptText.trim()) {
       args.push('-');
     }
@@ -395,6 +465,7 @@ export class ExecBackend extends CodexBackend {
       lastMessagePath,
       leanMode,
       stateDir,
+      skipLeanSync,
       callbacks,
     });
   }

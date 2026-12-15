@@ -19,7 +19,10 @@ function parseIntEnv(name, fallback) {
 }
 
 export function getConfig() {
-  const maxConcurrencyRaw = parseIntEnv('CODEX_MCP_MAX_CONCURRENCY', 4);
+  const maxConcurrencyRaw = parseIntEnv('CODEX_MCP_MAX_CONCURRENCY', 8);
+  const maxWriteConcurrencyRaw = parseIntEnv('CODEX_MCP_MAX_WRITE_CONCURRENCY', 4);
+  const maxQueueSizeRaw = parseIntEnv('CODEX_MCP_MAX_QUEUE_SIZE', 32);
+  const spawnStaggerMsRaw = parseIntEnv('CODEX_MCP_SPAWN_STAGGER_MS', 200);
   const defaultWaitRaw = parseIntEnv('CODEX_MCP_DEFAULT_WAIT_SECONDS', 240);
 
   return {
@@ -27,10 +30,22 @@ export function getConfig() {
     stateDir: process.env.CODEX_MCP_STATE_DIR || path.join(os.homedir(), '.gemini', 'antigravity', 'codex-orchestrator-state'),
     defaultModel: process.env.CODEX_MCP_DEFAULT_MODEL || null,
     defaultProvider: process.env.CODEX_MCP_DEFAULT_PROVIDER || null,
+    fastModel: process.env.CODEX_MCP_FAST_MODEL || null,
+    fastProvider: process.env.CODEX_MCP_FAST_PROVIDER || null,
+    explorerEffort: (process.env.CODEX_MCP_EXPLORER_EFFORT || 'medium').trim(),
+    verifierEffort: (process.env.CODEX_MCP_VERIFIER_EFFORT || 'medium').trim(),
+    defaultInternalMultiAgent: (process.env.CODEX_MCP_INTERNAL_MULTI_AGENT || 'off').trim().toLowerCase() === 'on' ? 'on' : 'off',
     defaultSandbox: process.env.CODEX_MCP_DEFAULT_SANDBOX || 'workspace-write',
     defaultLeanMode: process.env.CODEX_MCP_LEAN_MODE !== 'false',
     defaultBackend: process.env.CODEX_MCP_BACKEND || 'exec',
-    maxConcurrency: maxConcurrencyRaw > 0 ? maxConcurrencyRaw : 4,
+    defaultReasoningSummary: (process.env.CODEX_MCP_REASONING_SUMMARY ?? 'detailed').trim(),
+    showRawReasoning:
+      process.env.CODEX_MCP_SHOW_RAW_REASONING === '1' ||
+      process.env.CODEX_MCP_SHOW_RAW_REASONING === 'true',
+    maxConcurrency: maxConcurrencyRaw > 0 ? maxConcurrencyRaw : 8,
+    maxWriteConcurrency: maxWriteConcurrencyRaw > 0 ? maxWriteConcurrencyRaw : 4,
+    maxQueueSize: maxQueueSizeRaw > 0 ? maxQueueSizeRaw : 32,
+    spawnStaggerMs: spawnStaggerMsRaw >= 0 ? spawnStaggerMsRaw : 200,
     defaultWaitSeconds: defaultWaitRaw >= 0 ? defaultWaitRaw : 240,
     warnInputTokens: parseIntEnv('CODEX_MCP_WARN_INPUT_TOKENS', 80000),
     highInputTokens: parseIntEnv('CODEX_MCP_HIGH_INPUT_TOKENS', 120000),
@@ -264,9 +279,10 @@ export function resolveCodexCommand(explicitBin = process.env.CODEX_BIN) {
 /**
  * Prepare spawn command, args, environment, and lean-home telemetry for a Codex invocation.
  */
-export function prepareCodexSpawn({ explicitBin = null, leanMode = true, stateDir } = {}) {
+export function prepareCodexSpawn({ explicitBin = null, leanMode = true, stateDir, skipLeanSync = false } = {}) {
   const effectiveExplicit = explicitBin || process.env.CODEX_BIN || null;
   const resolved = resolveCodexCommand(effectiveExplicit);
+  const skipIfFreshMs = skipLeanSync ? 10000 : 2000;
 
   // Explicit mock/binary override (e.g. unit/E2E tests)
   if (effectiveExplicit) {
@@ -279,7 +295,7 @@ export function prepareCodexSpawn({ explicitBin = null, leanMode = true, stateDi
       const sourceHome = detectSourceCodexHome(null);
       const leanHome = path.join(stateDir, 'lean-codex-home');
       if (fs.existsSync(sourceHome)) {
-        const synced = syncLeanCodexHome({ sourceCodexHome: sourceHome, leanCodexHome: leanHome });
+        const synced = syncLeanCodexHome({ sourceCodexHome: sourceHome, leanCodexHome: leanHome, skipIfFreshMs });
         env.CODEX_HOME = synced.lean_codex_home;
         leanInfo = { lean_mode: true, ...synced };
       } else {
@@ -301,7 +317,7 @@ export function prepareCodexSpawn({ explicitBin = null, leanMode = true, stateDi
   const sourceCodexHome = detectSourceCodexHome(resolved.launcherInfo, { excludeDir: leanCodexHome });
 
   if (leanMode && leanCodexHome) {
-    const synced = syncLeanCodexHome({ sourceCodexHome, leanCodexHome });
+    const synced = syncLeanCodexHome({ sourceCodexHome, leanCodexHome, skipIfFreshMs });
 
     if (resolved.launcherInfo?.directBinary) {
       return {

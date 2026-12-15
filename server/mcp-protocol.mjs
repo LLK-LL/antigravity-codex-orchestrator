@@ -229,11 +229,32 @@ export class McpServer {
         }
         try {
           const result = await entry.handler(args);
-          const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
-          this.sendResult(id, {
-            content: [{ type: 'text', text }],
-            isError: false,
-          });
+          if (result && typeof result === 'object' && result.__mcpToolResult === true) {
+            const out = {
+              content: Array.isArray(result.content)
+                ? result.content
+                : [
+                    {
+                      type: 'text',
+                      text:
+                        typeof result.text === 'string'
+                          ? result.text
+                          : JSON.stringify(result.structuredContent ?? {}, null, 2),
+                    },
+                  ],
+              isError: Boolean(result.isError),
+            };
+            if (result.structuredContent !== undefined) {
+              out.structuredContent = result.structuredContent;
+            }
+            this.sendResult(id, out);
+          } else {
+            const text = typeof result === 'string' ? result : JSON.stringify(result, null, 2);
+            this.sendResult(id, {
+              content: [{ type: 'text', text }],
+              isError: false,
+            });
+          }
         } catch (toolErr) {
           this.sendResult(id, {
             content: [

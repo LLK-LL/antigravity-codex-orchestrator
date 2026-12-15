@@ -1,12 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from './mcp-protocol.mjs';
 import { JobManager } from './job-manager.mjs';
-import { registerCodexTools } from './tools.mjs';
+import { INSPECTOR_APP_URI, registerCodexTools } from './tools.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PLUGIN_ROOT = path.resolve(__dirname, '..');
+
+function resolveInspectorHtmlPath() {
+  const override = process.env.CODEX_UI_HTML_PATH;
+  if (override && fs.existsSync(override)) {
+    return override;
+  }
+  return path.join(PLUGIN_ROOT, 'ui', 'inspector.html');
+}
 
 const server = new McpServer({
   name: 'codex-orchestrator',
-  version: '0.2.1',
+  version: '0.4.0',
 });
 
 const jobManager = new JobManager({
@@ -29,6 +42,13 @@ server.setResourceHandlers({
     const runs = jobManager.traceStore.listHistory({ limit: 20 });
     const resources = [
       {
+        uri: INSPECTOR_APP_URI,
+        name: 'Codex Trace Inspector UI',
+        description: 'Interactive live conversation & thinking inspector for Codex Orchestrator subagents.',
+        mimeType: 'text/html;profile=mcp-app',
+        _meta: { ui: { prefersBorder: false } },
+      },
+      {
         uri: 'codex://runs',
         name: 'Recent Codex Runs',
         description: 'JSON index of recent Codex Orchestrator runs.',
@@ -46,6 +66,21 @@ server.setResourceHandlers({
     return resources;
   },
   read: async (uri) => {
+    if (uri === INSPECTOR_APP_URI) {
+      const htmlPath = resolveInspectorHtmlPath();
+      if (!fs.existsSync(htmlPath)) {
+        throw new Error(`Inspector UI HTML not found: ${htmlPath}`);
+      }
+      return [
+        {
+          uri,
+          mimeType: 'text/html;profile=mcp-app',
+          text: fs.readFileSync(htmlPath, 'utf8'),
+          _meta: { ui: { prefersBorder: false } },
+        },
+      ];
+    }
+
     if (uri === 'codex://runs') {
       const runs = jobManager.traceStore.listHistory({ limit: 50 });
       return [

@@ -4,6 +4,20 @@ import { CodexBackend } from './base.mjs';
 import { prepareCodexSpawn } from '../config.mjs';
 import { killProcessTree, parseHandbackFallback } from './exec-backend.mjs';
 
+function hasConfigKey(extraConfig, key) {
+  if (!Array.isArray(extraConfig)) return false;
+  const prefix = `${key}=`;
+  return extraConfig.some((entry) => typeof entry === 'string' && entry.trim().startsWith(prefix));
+}
+
+const DELTA_KIND_MAP = {
+  'item/agentMessage/delta': 'agent_message',
+  'item/reasoning/summaryTextDelta': 'reasoning_summary',
+  'item/reasoning/textDelta': 'reasoning_raw',
+  'item/commandExecution/outputDelta': 'command_output',
+  'item/fileChange/outputDelta': 'file_change_output',
+};
+
 export class AppServerBackend extends CodexBackend {
   constructor(config = {}) {
     super();
@@ -25,6 +39,11 @@ export class AppServerBackend extends CodexBackend {
     leanMode,
     stateDir,
     reasoningEffort = null,
+    reasoningSummary = null,
+    showRawReasoning = false,
+    internalMultiAgent = 'off',
+    skipLeanSync = false,
+    extraConfig = null,
     reviewSpec = null,
     callbacks,
   }) {
@@ -32,11 +51,41 @@ export class AppServerBackend extends CodexBackend {
       explicitBin: this.config.codexBin,
       leanMode: leanMode ?? this.config.defaultLeanMode ?? true,
       stateDir: stateDir ?? this.config.stateDir,
+      skipLeanSync,
     });
 
     const args = [...prepared.prefixArgs];
     if (profile) {
       args.push('-p', profile);
+    }
+    if (reasoningSummary && reasoningSummary !== 'off' && !hasConfigKey(extraConfig, 'model_reasoning_summary')) {
+      args.push('-c', `model_reasoning_summary="${reasoningSummary}"`);
+    }
+    if (showRawReasoning && !hasConfigKey(extraConfig, 'show_raw_agent_reasoning')) {
+      args.push('-c', 'show_raw_agent_reasoning=true');
+    }
+    if (internalMultiAgent === 'on') {
+      if (!hasConfigKey(extraConfig, 'features.multi_agent_v2')) {
+        args.push('-c', 'features.multi_agent_v2=true');
+      }
+      if (!hasConfigKey(extraConfig, 'agents.max_threads')) {
+        args.push('-c', 'agents.max_threads=3');
+      }
+      if (!hasConfigKey(extraConfig, 'agents.max_depth')) {
+        args.push('-c', 'agents.max_depth=1');
+      }
+    } else {
+      if (!hasConfigKey(extraConfig, 'features.multi_agent')) {
+        args.push('-c', 'features.multi_agent=false');
+      }
+      if (!hasConfigKey(extraConfig, 'features.multi_agent_v2')) {
+        args.push('-c', 'features.multi_agent_v2=false');
+      }
+    }
+    if (Array.isArray(extraConfig)) {
+      for (const kv of extraConfig) {
+        args.push('-c', kv);
+      }
     }
     args.push('app-server', '--stdio');
 
@@ -157,18 +206,22 @@ export class AppServerBackend extends CodexBackend {
         } else if (method === 'turn/started') {
           const turnId = params.turn?.id || params.turnId || null;
           if (turnId) activeTurnId = turnId;
-        } else if (method === 'item/agentMessage/delta') {
-          if (typeof params.delta === 'string') {
-            deltaAgentText += params.delta;
+        } else if (Object.prototype.hasOwnProperty.call(DELTA_KIND_MAP, method)) {
+          const delta = typeof params.delta === 'string' ? params.delta : '';
+          if (method === 'item/agentMessage/delta' && delta) {
+            deltaAgentText += delta;
           }
-          // Skip forwarding high-frequency token deltas to keep timeline clean
-          return;
-        } else if (
-          method === 'item/reasoning/textDelta' ||
-          method === 'item/reasoning/summaryTextDelta' ||
-          method === 'item/commandExecution/outputDelta' ||
-          method === 'item/fileChange/outputDelta'
-        ) {
+          if (delta) {
+            const itemId = params.itemId || params.item_id || params.id || 'live_default';
+            callbacks?.onDelta?.({
+              kind: DELTA_KIND_MAP[method],
+              itemId,
+              delta,
+              method,
+              timestamp: new Date().toISOString(),
+            });
+          }
+          // Skip forwarding high-frequency token deltas to keep timeline.jsonl clean
           return;
         } else if (method === 'item/completed') {
           const item = params.item || {};

@@ -138,13 +138,20 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
     const toolList = await client.request('tools/list', {});
     const toolNames = toolList.tools.map((t) => t.name).sort();
     assert.deepEqual(toolNames, [
+      'codex_batch',
       'codex_continue',
       'codex_fork',
+      'codex_integrate',
       'codex_manage',
+      'codex_open_inspector',
       'codex_review',
       'codex_run',
       'codex_status',
       'codex_trace',
+      'codex_ui_control',
+      'codex_ui_get_detail',
+      'codex_ui_list_threads',
+      'codex_ui_poll_stream',
       'codex_wait',
     ]);
 
@@ -222,8 +229,8 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
       owned_paths: ['slice_b.txt'],
       wait_seconds: 0,
     });
-    assert.equal(sliceA.status, 'running');
-    assert.equal(sliceB.status, 'running');
+    assert.ok(['running', 'queued'].includes(sliceA.status), `unexpected status: ${sliceA.status}`);
+    assert.ok(['running', 'queued'].includes(sliceB.status), `unexpected status: ${sliceB.status}`);
 
     const waited = await client.callTool('codex_wait', {
       job_ids: [sliceA.job_id, sliceB.job_id],
@@ -270,9 +277,9 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
       goal: 'SCENARIO_SLOW long running job',
       wait_seconds: 0,
     });
-    assert.equal(slowJob.status, 'running');
+    assert.ok(['running', 'queued'].includes(slowJob.status), `unexpected status: ${slowJob.status}`);
     const statusRes = await client.callTool('codex_status', { job_id: slowJob.job_id });
-    assert.equal(statusRes.status, 'running');
+    assert.ok(['running', 'queued'].includes(statusRes.status), `unexpected status: ${statusRes.status}`);
 
     const cancelRes = await client.callTool('codex_manage', { action: 'cancel', job_id: slowJob.job_id });
     assert.equal(cancelRes.status, 'cancelled');
@@ -331,7 +338,7 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
       backend: 'app-server',
       wait_seconds: 0,
     });
-    assert.equal(appJob.status, 'running');
+    assert.ok(['running', 'queued'].includes(appJob.status), `unexpected status: ${appJob.status}`);
     await new Promise((r) => setTimeout(r, 250));
     const steered = await client.callTool('codex_manage', {
       action: 'steer',
@@ -418,6 +425,11 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
     assert.match(mismatchRun.host_facts.cwd_mismatch_warning, /outside Antigravity host workspace/);
   } finally {
     await client.close();
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
+    } catch {
+      // ignore Windows EBUSY cleanup on temp dir
+    }
   }
 });

@@ -1,7 +1,87 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { truncateText } from './event-normalizer.mjs';
+
 /**
  * Evaluates Codex thread context pressure, cache-hit efficiency, and
  * Antigravity main-context savings, producing a handover_seed when rotation is advised.
  */
+
+function findSessionRolloutFile(dir, threadId, depth = 0) {
+  if (depth > 4) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  entries.sort((a, b) => b.name.localeCompare(a.name));
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith('.jsonl') && entry.name.includes(threadId)) {
+      return path.join(dir, entry.name);
+    }
+  }
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      const hit = findSessionRolloutFile(path.join(dir, entry.name), threadId, depth + 1);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads the latest single-request `last_token_usage` and `model_context_window`
+ * from Codex CLI's persisted rollout JSONL under `$CODEX_HOME/sessions`.
+ */
+export function readSessionLastTokenUsage(codexHome, threadId) {
+  if (!codexHome || !threadId) return null;
+  try {
+    const sessionsDir = path.join(codexHome, 'sessions');
+    if (!fs.existsSync(sessionsDir)) return null;
+    const rolloutPath = findSessionRolloutFile(sessionsDir, threadId, 0);
+    if (!rolloutPath) return null;
+
+    const stat = fs.statSync(rolloutPath);
+    if (!stat.size) return null;
+    const maxBytes = 131072;
+    const readSize = Math.min(stat.size, maxBytes);
+    const buf = Buffer.alloc(readSize);
+    const fd = fs.openSync(rolloutPath, 'r');
+    try {
+      fs.readSync(fd, buf, 0, readSize, stat.size - readSize);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    const lines = buf.toString('utf8').split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i].trim();
+      if (!line || !line.includes('token_count')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (obj?.payload?.type !== 'token_count') continue;
+      const info = obj.payload.info;
+      const last = info?.last_token_usage;
+      if (last && typeof last === 'object') {
+        return {
+          input_tokens: Number(last.input_tokens ?? 0) || 0,
+          cached_input_tokens: Number(last.cached_input_tokens ?? 0) || 0,
+          output_tokens: Number(last.output_tokens ?? 0) || 0,
+          reasoning_output_tokens: Number(last.reasoning_output_tokens ?? 0) || 0,
+          model_context_window: info.model_context_window != null ? Number(info.model_context_window) : null,
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 function extractUsageFields(usage) {
   if (!usage || typeof usage !== 'object') {
@@ -31,6 +111,9 @@ function extractUsageFields(usage) {
 
 export function evaluateContextPressure({
   usage,
+  lastUsage = null,
+  backend = 'exec',
+  toolCallCount = 0,
   turnNumber = 1,
   priorRuns = [],
   handback = null,
@@ -50,6 +133,24 @@ export function evaluateContextPressure({
     current.input_tokens > 0
       ? Number((current.cached_input_tokens / current.input_tokens).toFixed(4))
       : 0;
+
+  let contextTokens = current.input_tokens;
+  let effectiveWindow = current.model_context_window;
+  let contextSource = 'turn_usage';
+
+  if (lastUsage && Number(lastUsage.input_tokens ?? lastUsage.inputTokens ?? 0) > 0) {
+    const last = extractUsageFields(lastUsage);
+    contextTokens = last.input_tokens;
+    effectiveWindow = last.model_context_window ?? current.model_context_window;
+    contextSource = 'last_request';
+  } else if (backend === 'exec' && toolCallCount >= 2 && current.input_tokens > 0) {
+    contextTokens = Math.min(
+      current.input_tokens,
+      Math.round((2 * current.input_tokens) / (toolCallCount + 2)),
+    );
+    effectiveWindow = current.model_context_window;
+    contextSource = 'estimated_exec_peak';
+  }
 
   let cumulative_input_tokens = current.input_tokens;
   let cumulative_cached_input_tokens = current.cached_input_tokens;
@@ -77,16 +178,30 @@ export function evaluateContextPressure({
   let pressure_level = 'low';
 
   const windowRatio =
-    current.model_context_window && current.model_context_window > 0
-      ? current.input_tokens / current.model_context_window
-      : null;
+    effectiveWindow && effectiveWindow > 0 ? contextTokens / effectiveWindow : null;
 
-  if (current.input_tokens >= highInputTokens) {
+  if (windowRatio !== null) {
+    if (windowRatio >= 0.75) {
+      pressure_level = 'high';
+      reasons.push(
+        `context window usage ${(windowRatio * 100).toFixed(1)}% (${contextTokens}/${effectiveWindow}) >= 75%`,
+      );
+    } else if (windowRatio >= 0.5) {
+      pressure_level = 'medium';
+      reasons.push(
+        `context window usage ${(windowRatio * 100).toFixed(1)}% (${contextTokens}/${effectiveWindow}) >= 50%`,
+      );
+    }
+  } else if (contextTokens >= highInputTokens) {
     pressure_level = 'high';
-    reasons.push(`turn input_tokens (${current.input_tokens}) >= highInputTokens (${highInputTokens})`);
-  } else if (current.input_tokens >= warnInputTokens) {
+    reasons.push(
+      `estimated context (${contextTokens}, ${contextSource}) >= highInputTokens (${highInputTokens})`,
+    );
+  } else if (contextTokens >= warnInputTokens) {
     pressure_level = 'medium';
-    reasons.push(`turn input_tokens (${current.input_tokens}) >= warnInputTokens (${warnInputTokens})`);
+    reasons.push(
+      `estimated context (${contextTokens}, ${contextSource}) >= warnInputTokens (${warnInputTokens})`,
+    );
   }
 
   if (turnNumber >= highTurns) {
@@ -95,16 +210,6 @@ export function evaluateContextPressure({
   } else if (turnNumber >= warnTurns && pressure_level === 'low') {
     pressure_level = 'medium';
     reasons.push(`turn_number (${turnNumber}) >= warnTurns (${warnTurns})`);
-  }
-
-  if (windowRatio !== null) {
-    if (windowRatio >= 0.75) {
-      pressure_level = 'high';
-      reasons.push(`context window usage ${(windowRatio * 100).toFixed(1)}% >= 75%`);
-    } else if (windowRatio >= 0.5 && pressure_level === 'low') {
-      pressure_level = 'medium';
-      reasons.push(`context window usage ${(windowRatio * 100).toFixed(1)}% >= 50%`);
-    }
   }
 
   const recommendation =
@@ -118,11 +223,17 @@ export function evaluateContextPressure({
     pressure_level === 'low'
       ? null
       : {
-          summary: handback?.summary || '',
-          completed_steps: handback?.completed_steps || [],
-          remaining_steps: handback?.remaining_steps || [],
-          pitfalls_discovered: handback?.pitfalls_discovered || [],
-          changed_files: (hostFacts?.changed_files || []).map((f) => f.path),
+          summary: truncateText(String(handback?.summary || ''), 500),
+          completed_steps: (handback?.completed_steps || [])
+            .slice(0, 10)
+            .map((s) => truncateText(String(s), 160)),
+          remaining_steps: (handback?.remaining_steps || [])
+            .slice(0, 10)
+            .map((s) => truncateText(String(s), 160)),
+          pitfalls_discovered: (handback?.pitfalls_discovered || [])
+            .slice(0, 10)
+            .map((s) => truncateText(String(s), 200)),
+          changed_files: (hostFacts?.changed_files || []).slice(0, 50).map((f) => f.path),
         };
 
   return {
@@ -136,7 +247,10 @@ export function evaluateContextPressure({
       output_tokens: current.output_tokens,
       reasoning_output_tokens: current.reasoning_output_tokens,
       cache_hit_ratio,
-      model_context_window: current.model_context_window,
+      estimated_context_tokens: contextTokens,
+      context_source: contextSource,
+      context_window_ratio: windowRatio !== null ? Number(windowRatio.toFixed(4)) : null,
+      model_context_window: effectiveWindow,
     },
     cumulative_tokens: {
       total_turns: turnNumber,

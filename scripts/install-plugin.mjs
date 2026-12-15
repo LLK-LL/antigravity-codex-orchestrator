@@ -11,10 +11,13 @@ const PLUGIN_ITEMS = [
   'plugin.json',
   'mcp_config.json',
   'package.json',
+  'hooks.json',
   'README.md',
+  'hooks',
   'schemas',
   'skills',
   'server',
+  'ui',
 ];
 
 function parseArgs(argv) {

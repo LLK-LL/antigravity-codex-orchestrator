@@ -1,6 +1,39 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { normalizeCodexEvent, truncateText } from './event-normalizer.mjs';
+import { pathToFileURL } from 'node:url';
+import { joinTextParts, normalizeCodexEvent, truncateText } from './event-normalizer.mjs';
+
+const LIVE_BUFFER_MAX_CHARS = 65536;
+
+export function toFileUri(absPath) {
+  if (!absPath || typeof absPath !== 'string') return null;
+  try {
+    return pathToFileURL(path.resolve(absPath)).href;
+  } catch {
+    return null;
+  }
+}
+
+function clipText(value, maxChars, { keepTail = false } = {}) {
+  const str = typeof value === 'string' ? value : '';
+  const fullLength = str.length;
+  if (!maxChars || fullLength <= maxChars) {
+    return { text: str, truncated: false, full_length: fullLength };
+  }
+  const sliced = keepTail
+    ? `[...truncated ${fullLength - maxChars} chars...]\n${str.slice(-maxChars)}`
+    : `${str.slice(0, maxChars)}\n... [truncated ${fullLength - maxChars} chars]`;
+  return { text: sliced, truncated: true, full_length: fullLength };
+}
+
+function appendBounded(existing, chunk, maxChars = LIVE_BUFFER_MAX_CHARS, { keepTail = false } = {}) {
+  const combined = (existing || '') + (chunk || '');
+  if (combined.length <= maxChars) return combined;
+  if (keepTail) {
+    return combined.slice(-maxChars);
+  }
+  return `${combined.slice(0, maxChars - 32)}\n...[live buffer capped]`;
+}
 
 function formatTimestampDir(isoStr) {
   const d = new Date(isoStr);
@@ -37,8 +70,100 @@ export class TraceStore {
   constructor(stateDir) {
     this.stateDir = stateDir;
     this.runsDir = path.join(stateDir, 'runs');
+    this.batchesDir = path.join(stateDir, 'batches');
     this.indexPath = path.join(stateDir, 'index.jsonl');
     fs.mkdirSync(this.runsDir, { recursive: true });
+    fs.mkdirSync(this.batchesDir, { recursive: true });
+  }
+
+  saveBatchMeta(batchMeta) {
+    if (!batchMeta || !batchMeta.batch_id) return;
+    fs.mkdirSync(this.batchesDir, { recursive: true });
+    const target = path.join(this.batchesDir, `${batchMeta.batch_id}.json`);
+    const tmp = `${target}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+    const content = JSON.stringify(batchMeta, null, 2);
+    try {
+      fs.writeFileSync(tmp, content, 'utf8');
+      fs.renameSync(tmp, target);
+    } catch {
+      try {
+        if (fs.existsSync(tmp)) fs.rmSync(tmp, { force: true });
+      } catch {
+        // ignore
+      }
+      fs.writeFileSync(target, content, 'utf8');
+    }
+  }
+
+  getBatchMeta(batchId) {
+    if (!batchId) return null;
+    return safeReadJson(path.join(this.batchesDir, `${batchId}.json`));
+  }
+
+  listBatchSummaries(activeJobsMap = null, { limit = 30 } = {}) {
+    if (!fs.existsSync(this.batchesDir)) return [];
+    let files = [];
+    try {
+      files = fs.readdirSync(this.batchesDir).filter((f) => f.endsWith('.json'));
+    } catch {
+      return [];
+    }
+
+    const indexByJob = new Map();
+    for (const rec of this._readAllIndexRecords()) {
+      if (rec?.job_id) indexByJob.set(rec.job_id, rec);
+    }
+
+    const batches = [];
+    for (const file of files) {
+      const meta = safeReadJson(path.join(this.batchesDir, file));
+      if (!meta || !meta.batch_id) continue;
+      const workers = (Array.isArray(meta.workers) ? meta.workers : []).map((w) => {
+        const mem = activeJobsMap?.get?.(w.job_id);
+        const disk = indexByJob.get(w.job_id);
+        const status = mem?.status || disk?.status || w.status || 'unknown';
+        return {
+          ...w,
+          status,
+          thread_id: mem?.thread_id || disk?.thread_id || w.thread_id || null,
+          duration_ms: mem?.duration_ms ?? disk?.duration_ms ?? null,
+        };
+      });
+
+      const counts = { total: workers.length, completed: 0, running: 0, queued: 0, failed: 0, cancelled: 0, skipped: 0 };
+      for (const w of workers) {
+        if (w.status === 'completed') counts.completed += 1;
+        else if (w.status === 'running') counts.running += 1;
+        else if (w.status === 'queued') counts.queued += 1;
+        else if (w.status === 'cancelled') counts.cancelled += 1;
+        else if (w.status === 'skipped') counts.skipped += 1;
+        else if (w.status === 'failed') counts.failed += 1;
+      }
+
+      let status = 'completed';
+      if (counts.running > 0 || counts.queued > 0) status = 'running';
+      else if (counts.cancelled === counts.total && counts.total > 0) status = 'cancelled';
+      else if (counts.failed > 0 && counts.completed > 0) status = 'partial_failed';
+      else if (counts.failed > 0 || counts.skipped > 0) status = 'failed';
+
+      batches.push({
+        batch_id: meta.batch_id,
+        title: meta.title || meta.batch_id,
+        cwd: meta.cwd || null,
+        created_at: meta.created_at || null,
+        status,
+        counts,
+        workers,
+      });
+    }
+
+    batches.sort((a, b) => {
+      const aAct = a.status === 'running' ? 1 : 0;
+      const bAct = b.status === 'running' ? 1 : 0;
+      if (aAct !== bAct) return bAct - aAct;
+      return (b.created_at || '').localeCompare(a.created_at || '');
+    });
+    return batches.slice(0, Math.max(1, limit));
   }
 
   _appendIndexRecord(record) {
@@ -125,6 +250,11 @@ export class TraceStore {
       job_id: fullMeta.job_id,
       thread_id: fullMeta.thread_id || null,
       parent_job_id: fullMeta.parent_job_id || null,
+      batch_id: fullMeta.batch_id || null,
+      batch_title: fullMeta.batch_title || null,
+      role: fullMeta.role || 'worker',
+      worker_name: fullMeta.worker_name || null,
+      depends_on: fullMeta.depends_on || [],
       turn_number: fullMeta.turn_number || 1,
       action: fullMeta.action || 'run',
       goal: truncateText(fullMeta.goal || '', 200),
@@ -143,6 +273,8 @@ export class TraceStore {
       seqCounter: 0,
       rawLineCounter: 0,
       timelineEvents: [],
+      liveBuffers: new Map(),
+      liveRev: 0,
       liveStats: {
         command_count: 0,
         file_change_count: 0,
@@ -152,6 +284,53 @@ export class TraceStore {
         usage: null,
       },
     };
+  }
+
+  applyLiveDelta(runCtx, { kind, itemId, delta, timestamp } = {}) {
+    if (!runCtx || !delta) return;
+    const key = itemId || 'live_default';
+    let entry = runCtx.liveBuffers.get(key);
+    if (!entry) {
+      entry = {
+        item_id: key,
+        kind: kind === 'reasoning_summary' || kind === 'reasoning_raw'
+          ? 'reasoning'
+          : kind === 'command_output'
+            ? 'command'
+            : kind === 'file_change_output'
+              ? 'file_change'
+              : 'agent_message',
+        phase: 'streaming',
+        summary_text: '',
+        raw_text: '',
+        text: '',
+        command: '',
+        output: '',
+        files: [],
+        updated_at: timestamp || new Date().toISOString(),
+      };
+      runCtx.liveBuffers.set(key, entry);
+    }
+
+    entry.updated_at = timestamp || new Date().toISOString();
+    if (kind === 'reasoning_summary') {
+      entry.kind = 'reasoning';
+      entry.summary_text = appendBounded(entry.summary_text, delta);
+    } else if (kind === 'reasoning_raw') {
+      entry.kind = 'reasoning';
+      entry.raw_text = appendBounded(entry.raw_text, delta);
+    } else if (kind === 'agent_message') {
+      entry.kind = 'agent_message';
+      entry.text = appendBounded(entry.text, delta);
+    } else if (kind === 'command_output') {
+      entry.kind = 'command';
+      entry.output = appendBounded(entry.output, delta, LIVE_BUFFER_MAX_CHARS, { keepTail: true });
+    } else if (kind === 'file_change_output') {
+      entry.kind = 'file_change';
+      entry.output = appendBounded(entry.output, delta, LIVE_BUFFER_MAX_CHARS, { keepTail: true });
+    }
+
+    runCtx.liveRev = (runCtx.liveRev || 0) + 1;
   }
 
   appendRawEvent(runCtx, rawLineText, parsedObj) {
@@ -165,9 +344,59 @@ export class TraceStore {
     fs.appendFileSync(runCtx.files.timelinePath, JSON.stringify(normalized) + '\n', 'utf8');
     runCtx.timelineEvents.push(normalized);
 
+    if (normalized.item_id) {
+      if (normalized.phase === 'started') {
+        const existing = runCtx.liveBuffers.get(normalized.item_id) || {
+          item_id: normalized.item_id,
+          summary_text: '',
+          raw_text: '',
+          text: '',
+          output: '',
+        };
+        runCtx.liveBuffers.set(normalized.item_id, {
+          ...existing,
+          item_id: normalized.item_id,
+          kind: normalized.category,
+          phase: 'started',
+          command: normalized.command || existing.command || '',
+          files: normalized.files || existing.files || [],
+          query: normalized.query || existing.query || '',
+          server: normalized.server || existing.server || '',
+          tool: normalized.tool || existing.tool || '',
+          updated_at: normalized.timestamp,
+        });
+      } else if (normalized.phase === 'completed') {
+        runCtx.liveBuffers.delete(normalized.item_id);
+      }
+    }
+    runCtx.liveRev = (runCtx.liveRev || 0) + 1;
+
     if (normalized.thread_id) {
+      const prevThreadId = runCtx.meta.thread_id;
       runCtx.liveStats.thread_id = normalized.thread_id;
       runCtx.meta.thread_id = normalized.thread_id;
+      if (prevThreadId !== normalized.thread_id) {
+        try {
+          fs.writeFileSync(runCtx.files.metaPath, JSON.stringify(runCtx.meta, null, 2), 'utf8');
+          this._appendIndexRecord({
+            job_id: runCtx.meta.job_id,
+            thread_id: normalized.thread_id,
+            parent_job_id: runCtx.meta.parent_job_id || null,
+            turn_number: runCtx.meta.turn_number || 1,
+            action: runCtx.meta.action || 'run',
+            goal: truncateText(runCtx.meta.goal || '', 200),
+            cwd: runCtx.meta.cwd,
+            workspace_mode: runCtx.meta.workspace_mode,
+            status: runCtx.meta.status || 'running',
+            started_at: runCtx.meta.started_at,
+            ended_at: null,
+            run_dir: runCtx.files.runDir,
+            trace_md_path: runCtx.files.traceMdPath,
+          });
+        } catch {
+          // ignore live persistence errors
+        }
+      }
     }
     if (normalized.category === 'command' && normalized.phase === 'completed') {
       runCtx.liveStats.command_count += 1;
@@ -340,6 +569,11 @@ export class TraceStore {
       job_id: finalMeta.job_id,
       thread_id: finalMeta.thread_id || null,
       parent_job_id: finalMeta.parent_job_id || null,
+      batch_id: finalMeta.batch_id || null,
+      batch_title: finalMeta.batch_title || null,
+      role: finalMeta.role || 'worker',
+      worker_name: finalMeta.worker_name || null,
+      depends_on: finalMeta.depends_on || [],
       turn_number: finalMeta.turn_number || 1,
       action: finalMeta.action || 'run',
       goal: truncateText(finalMeta.goal || '', 200),
@@ -618,6 +852,673 @@ export class TraceStore {
       start_line: startIdx + 1,
       end_line: endIdx,
       content: lines.slice(startIdx, endIdx).join('\n'),
+    };
+  }
+
+  listThreadSummaries(activeJobsMap = null, { limit = 60 } = {}) {
+    const byJobId = new Map();
+    for (const rec of this._readAllIndexRecords()) {
+      if (rec?.job_id) {
+        byJobId.set(rec.job_id, { ...rec });
+      }
+    }
+
+    if (activeJobsMap && typeof activeJobsMap.values === 'function') {
+      for (const job of activeJobsMap.values()) {
+        const prev = byJobId.get(job.job_id) || {};
+        byJobId.set(job.job_id, {
+          ...prev,
+          job_id: job.job_id,
+          thread_id: job.thread_id || job.runCtx?.liveStats?.thread_id || prev.thread_id || null,
+          parent_job_id: job.parent_job_id ?? prev.parent_job_id ?? null,
+          batch_id: job.batch_id ?? prev.batch_id ?? null,
+          batch_title: job.batch_title ?? prev.batch_title ?? null,
+          role: job.role || prev.role || 'worker',
+          worker_name: job.worker_name ?? prev.worker_name ?? null,
+          turn_number: job.turn_number || prev.turn_number || 1,
+          action: job.action || prev.action || 'run',
+          goal: truncateText(job.runCtx?.meta?.goal || prev.goal || '', 200),
+          cwd: job.execCwd || prev.cwd,
+          workspace_mode: job.workspace_mode || prev.workspace_mode,
+          status: job.status || prev.status,
+          backend: job.backend || prev.backend || 'exec',
+          model: job.model || prev.model || null,
+          started_at: job.started_at || prev.started_at,
+          ended_at: job.ended_at ?? prev.ended_at ?? null,
+          duration_ms: job.duration_ms ?? prev.duration_ms ?? null,
+          usage: job.execution_audit?.usage || job.runCtx?.liveStats?.usage || prev.usage || null,
+          pressure_level: job.context_metrics?.pressure_level || prev.pressure_level || null,
+          run_dir: job.runCtx?.files?.runDir || prev.run_dir,
+          live_progress:
+            job.status === 'running' && job.runCtx
+              ? {
+                  events_so_far: job.runCtx.seqCounter,
+                  command_count: job.runCtx.liveStats.command_count,
+                  file_change_count: job.runCtx.liveStats.file_change_count,
+                  error_count: job.runCtx.liveStats.error_count,
+                  latest_summary: job.runCtx.liveStats.latest_summary,
+                }
+              : null,
+        });
+      }
+    }
+
+    const groups = new Map();
+    for (const rec of byJobId.values()) {
+      const key = rec.thread_id || rec.job_id;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(rec);
+    }
+
+    const threads = [];
+    for (const [key, runs] of groups.entries()) {
+      runs.sort((a, b) => {
+        const tA = a.started_at || '';
+        const tB = b.started_at || '';
+        if (tA !== tB) return tA.localeCompare(tB);
+        return (a.turn_number || 1) - (b.turn_number || 1);
+      });
+      const first = runs[0];
+      const latest = runs[runs.length - 1];
+      const runningTurn = runs.find((r) => r.status === 'running') || null;
+      const queuedTurn = !runningTurn ? runs.find((r) => r.status === 'queued') || null : null;
+      const parentRec = first.parent_job_id ? byJobId.get(first.parent_job_id) : null;
+
+      threads.push({
+        key,
+        thread_id: latest.thread_id || first.thread_id || null,
+        latest_job_id: latest.job_id,
+        status: runningTurn ? 'running' : queuedTurn ? 'queued' : latest.status || 'unknown',
+        batch_id: latest.batch_id || first.batch_id || null,
+        batch_title: latest.batch_title || first.batch_title || null,
+        role: latest.role || first.role || 'worker',
+        worker_name: latest.worker_name || first.worker_name || null,
+        turn_count: runs.length,
+        goal: first.goal || latest.goal || '(untitled)',
+        latest_goal: latest.goal || first.goal || '(untitled)',
+        cwd: latest.cwd || first.cwd || null,
+        backend: latest.backend || first.backend || 'exec',
+        model: latest.model || first.model || 'default',
+        workspace_mode: latest.workspace_mode || first.workspace_mode || 'inherit',
+        started_at: first.started_at || null,
+        latest_started_at: latest.started_at || first.started_at || null,
+        ended_at: runningTurn ? null : latest.ended_at || null,
+        duration_ms: latest.duration_ms ?? null,
+        usage: latest.usage || null,
+        pressure_level: latest.pressure_level || null,
+        parent_job_id: first.parent_job_id || null,
+        forked_from_thread_id: parentRec?.thread_id || null,
+        live_progress: runningTurn?.live_progress || null,
+        turns: runs.map((r) => ({
+          job_id: r.job_id,
+          turn_number: r.turn_number || 1,
+          action: r.action || 'run',
+          status: r.status || 'unknown',
+          started_at: r.started_at || null,
+          ended_at: r.ended_at || null,
+          duration_ms: r.duration_ms ?? null,
+          goal: r.goal || '',
+        })),
+      });
+    }
+
+    threads.sort((a, b) => {
+      const rank = (s) => (s === 'running' ? 2 : s === 'queued' ? 1 : 0);
+      const rDiff = rank(b.status) - rank(a.status);
+      if (rDiff !== 0) return rDiff;
+      return (b.latest_started_at || '').localeCompare(a.latest_started_at || '');
+    });
+
+    return threads.slice(0, Math.max(1, limit));
+  }
+
+  _buildTurnConversation(meta, { memJob = null, maxItemChars = 16000 } = {}) {
+    const runDir = meta.run_dir || this.resolveRunDir(meta.job_id);
+    const promptPath = meta.artifacts?.prompt_md || (runDir ? path.join(runDir, 'prompt.md') : null);
+    const rawEventsPath = meta.artifacts?.raw_events_jsonl || (runDir ? path.join(runDir, 'raw_events.jsonl') : null);
+    const timelinePath = meta.artifacts?.timeline_jsonl || (runDir ? path.join(runDir, 'timeline.jsonl') : null);
+    const handbackPath = meta.artifacts?.handback_json || (runDir ? path.join(runDir, 'handback.json') : null);
+    const patchPath = meta.artifacts?.changes_patch || (runDir ? path.join(runDir, 'changes.patch') : null);
+    const traceMdPath = meta.artifacts?.trace_md || (runDir ? path.join(runDir, 'trace.md') : null);
+
+    let promptRaw = '';
+    if (promptPath && fs.existsSync(promptPath)) {
+      try {
+        promptRaw = fs.readFileSync(promptPath, 'utf8');
+      } catch {
+        promptRaw = '';
+      }
+    }
+    const promptClip = clipText(promptRaw, maxItemChars);
+
+    const tlLines = timelinePath ? safeReadLines(timelinePath) : [];
+    const rawLines = rawEventsPath ? safeReadLines(rawEventsPath) : [];
+
+    const tlEvents = [];
+    if (memJob?.runCtx?.timelineEvents?.length) {
+      tlEvents.push(...memJob.runCtx.timelineEvents);
+    } else {
+      for (const line of tlLines) {
+        try {
+          tlEvents.push(JSON.parse(line));
+        } catch {
+          // skip
+        }
+      }
+    }
+
+    const items = [];
+    const byItemId = new Map();
+    const completedItemIds = new Set();
+
+    const pushOrMerge = (entry) => {
+      if (entry.item_id && byItemId.has(entry.item_id)) {
+        const idx = byItemId.get(entry.item_id);
+        items[idx] = { ...items[idx], ...entry };
+      } else {
+        if (entry.item_id) {
+          byItemId.set(entry.item_id, items.length);
+        }
+        items.push(entry);
+      }
+      if (entry.item_id && entry.phase === 'completed') {
+        completedItemIds.add(entry.item_id);
+      }
+    };
+
+    const resolveRepoFile = (relOrAbs) => {
+      if (!relOrAbs) return { path: '', abs_path: null, file_uri: null };
+      const abs = path.isAbsolute(relOrAbs) ? path.resolve(relOrAbs) : meta.cwd ? path.resolve(meta.cwd, relOrAbs) : null;
+      return {
+        path: relOrAbs,
+        abs_path: abs,
+        file_uri: toFileUri(abs),
+      };
+    };
+
+    for (const norm of tlEvents) {
+      let rawObj = null;
+      if (norm.raw_line && rawLines[norm.raw_line - 1] !== undefined) {
+        try {
+          rawObj = JSON.parse(rawLines[norm.raw_line - 1]);
+        } catch {
+          rawObj = null;
+        }
+      }
+
+      const method = rawObj?.method || '';
+      const rawType = rawObj?.type || '';
+      const rawItem = rawObj?.item || rawObj?.params?.item || null;
+
+      if (
+        norm.category === 'lifecycle' &&
+        ['thread_started', 'turn_started', 'turn_completed', 'token_usage'].includes(norm.phase)
+      ) {
+        continue;
+      }
+
+      if (norm.category === 'lifecycle' && norm.phase === 'steered') {
+        pushOrMerge({
+          kind: 'steer',
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          message: rawObj?.params?.message || norm.summary,
+        });
+        continue;
+      }
+
+      if (norm.category === 'lifecycle' && norm.phase === 'compacted') {
+        pushOrMerge({
+          kind: 'lifecycle',
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          summary: norm.summary,
+        });
+        continue;
+      }
+
+      if (norm.category === 'reasoning') {
+        const summaryText = rawItem ? joinTextParts(rawItem.summary) : '';
+        const contentText = rawItem ? joinTextParts(rawItem.content) : '';
+        const rawText = rawItem?.text || contentText || '';
+        const fullText = rawText || summaryText || norm.text_excerpt || '';
+        const sumClip = clipText(summaryText, maxItemChars);
+        const rawClip = clipText(rawText && rawText !== summaryText ? rawText : '', maxItemChars);
+        const textClip = clipText(fullText, maxItemChars);
+        pushOrMerge({
+          kind: 'reasoning',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          summary_text: sumClip.text,
+          raw_text: rawClip.text,
+          text: textClip.text,
+          truncated: sumClip.truncated || rawClip.truncated || textClip.truncated,
+          full_length: Math.max(sumClip.full_length, rawClip.full_length, textClip.full_length),
+        });
+        continue;
+      }
+
+      if (norm.category === 'agent_message') {
+        const fullText = rawItem?.text ?? norm.text_excerpt ?? '';
+        const msgPhase = rawItem?.phase ?? norm.message_phase ?? null;
+        let parsedHandback = null;
+        if (msgPhase !== 'commentary' && fullText.trim().startsWith('{')) {
+          try {
+            const candidate = JSON.parse(fullText.trim());
+            if (candidate && typeof candidate === 'object' && typeof candidate.status === 'string' && typeof candidate.summary === 'string') {
+              parsedHandback = candidate;
+            }
+          } catch {
+            parsedHandback = null;
+          }
+        }
+        if (parsedHandback) {
+          pushOrMerge({
+            kind: 'handback_message',
+            item_id: norm.item_id || null,
+            phase: norm.phase,
+            message_phase: msgPhase,
+            seq: norm.seq,
+            raw_line: norm.raw_line,
+            timestamp: norm.timestamp,
+            handback: parsedHandback,
+          });
+        } else {
+          const clip = clipText(fullText, maxItemChars);
+          pushOrMerge({
+            kind: msgPhase === 'commentary' ? 'commentary' : 'agent_message',
+            item_id: norm.item_id || null,
+            phase: norm.phase,
+            message_phase: msgPhase,
+            seq: norm.seq,
+            raw_line: norm.raw_line,
+            timestamp: norm.timestamp,
+            text: clip.text,
+            truncated: clip.truncated,
+            full_length: clip.full_length,
+          });
+        }
+        continue;
+      }
+
+      if (norm.category === 'command') {
+        const cmd = rawItem
+          ? Array.isArray(rawItem.command)
+            ? rawItem.command.join(' ')
+            : rawItem.command || norm.command || ''
+          : norm.command || '';
+        const rawOut = rawItem
+          ? rawItem.aggregated_output ?? rawItem.aggregatedOutput ?? rawItem.output ?? rawItem.stdout ?? norm.output_excerpt ?? ''
+          : norm.output_excerpt || '';
+        const outClip = clipText(String(rawOut), maxItemChars, { keepTail: true });
+        pushOrMerge({
+          kind: 'command',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          command: cmd,
+          exit_code: norm.exit_code ?? rawItem?.exit_code ?? rawItem?.exitCode ?? null,
+          status: norm.status || rawItem?.status || norm.phase,
+          output: outClip.text,
+          truncated: outClip.truncated,
+          full_length: outClip.full_length,
+        });
+        continue;
+      }
+
+      if (norm.category === 'file_change') {
+        const files = (norm.files || []).map((f) => ({
+          kind: f.kind || 'modified',
+          ...resolveRepoFile(f.path),
+        }));
+        pushOrMerge({
+          kind: 'file_change',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          status: norm.status || norm.phase,
+          files,
+        });
+        continue;
+      }
+
+      if (norm.category === 'web_search') {
+        pushOrMerge({
+          kind: 'web_search',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          query: norm.query || rawItem?.query || '',
+          action_type: norm.action_type || rawItem?.action?.type || null,
+          url: norm.url || rawItem?.action?.url || null,
+          summary: norm.summary,
+        });
+        continue;
+      }
+
+      if (norm.category === 'mcp_tool') {
+        const argsRaw = rawItem?.arguments ? JSON.stringify(rawItem.arguments, null, 2) : '';
+        const resRaw = rawItem?.result ? JSON.stringify(rawItem.result, null, 2) : '';
+        pushOrMerge({
+          kind: 'mcp_tool',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          server: norm.server,
+          tool: norm.tool,
+          status: norm.status || norm.phase,
+          arguments_excerpt: truncateText(argsRaw, 1200),
+          result_excerpt: truncateText(resRaw, 1600),
+        });
+        continue;
+      }
+
+      if (norm.category === 'plan') {
+        pushOrMerge({
+          kind: 'plan',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          items: norm.items || rawItem?.items || [],
+        });
+        continue;
+      }
+
+      if (norm.category === 'subagent') {
+        pushOrMerge({
+          kind: 'subagent',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          tool: norm.tool,
+          status: norm.status || norm.phase,
+          target_thread_id: norm.target_thread_id || null,
+          prompt_excerpt: norm.prompt_excerpt || '',
+          summary: norm.summary || '',
+        });
+        continue;
+      }
+
+      if (norm.category === 'error') {
+        const errDetail = rawObj?.error?.message || rawObj?.params?.error?.message || rawObj?.message || norm.detail || norm.summary;
+        const clip = clipText(String(errDetail), maxItemChars);
+        pushOrMerge({
+          kind: 'error',
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          summary: norm.summary,
+          detail: clip.text,
+          truncated: clip.truncated,
+        });
+        continue;
+      }
+
+      // Fallback for other events (skip raw_stdout noise unless meaningful)
+      if (method || rawType) {
+        pushOrMerge({
+          kind: 'other',
+          item_id: norm.item_id || null,
+          phase: norm.phase,
+          seq: norm.seq,
+          raw_line: norm.raw_line,
+          timestamp: norm.timestamp,
+          summary: norm.summary,
+        });
+      }
+    }
+
+    // Merge live streaming buffers for active jobs
+    if (memJob?.status === 'running' && memJob.runCtx?.liveBuffers instanceof Map) {
+      for (const buf of memJob.runCtx.liveBuffers.values()) {
+        if (buf.item_id && completedItemIds.has(buf.item_id)) continue;
+        const liveEntry = {
+          kind: buf.kind || 'agent_message',
+          item_id: buf.item_id,
+          phase: buf.phase || 'streaming',
+          is_live: true,
+          timestamp: buf.updated_at,
+          summary_text: buf.summary_text || '',
+          raw_text: buf.raw_text || '',
+          text: buf.text || '',
+          command: buf.command || '',
+          output: buf.output || '',
+          files: (buf.files || []).map((f) => ({
+            kind: f.kind || 'modified',
+            ...resolveRepoFile(f.path),
+          })),
+          query: buf.query || '',
+          server: buf.server || '',
+          tool: buf.tool || '',
+          status: 'running',
+        };
+        if (buf.item_id && byItemId.has(buf.item_id)) {
+          const idx = byItemId.get(buf.item_id);
+          items[idx] = { ...items[idx], ...liveEntry };
+        } else {
+          items.push(liveEntry);
+        }
+      }
+    }
+
+    const diskHandbackBundle = handbackPath ? safeReadJson(handbackPath) : null;
+    const handback = memJob?.handback ?? diskHandbackBundle?.handback ?? null;
+    const rawHostFacts = memJob?.host_facts ?? diskHandbackBundle?.host_facts ?? null;
+    const hostFacts = rawHostFacts
+      ? {
+          ...rawHostFacts,
+          changed_files: Array.isArray(rawHostFacts.changed_files)
+            ? rawHostFacts.changed_files.map((f) => ({
+                ...f,
+                ...resolveRepoFile(f.path),
+              }))
+            : [],
+        }
+      : null;
+
+    let hasPatch = false;
+    if (patchPath && fs.existsSync(patchPath)) {
+      try {
+        hasPatch = fs.statSync(patchPath).size > 0;
+      } catch {
+        hasPatch = false;
+      }
+    }
+
+    const activeStatus = memJob ? memJob.status : meta.status;
+    return {
+      job_id: meta.job_id,
+      thread_id: memJob?.thread_id || meta.thread_id || null,
+      parent_job_id: meta.parent_job_id || null,
+      batch_id: meta.batch_id || null,
+      batch_title: meta.batch_title || null,
+      role: meta.role || 'worker',
+      worker_name: meta.worker_name || null,
+      turn_number: meta.turn_number || 1,
+      action: meta.action || 'run',
+      status: activeStatus,
+      backend: meta.backend || 'exec',
+      model: meta.model || 'default',
+      provider: meta.provider || null,
+      sandbox: meta.sandbox || null,
+      workspace_mode: meta.workspace_mode || 'inherit',
+      cwd: meta.cwd || null,
+      goal: meta.goal || '',
+      started_at: meta.started_at || null,
+      ended_at: memJob?.ended_at ?? meta.ended_at ?? null,
+      duration_ms: memJob?.duration_ms ?? meta.duration_ms ?? null,
+      exit_code: memJob?.exit_code ?? meta.exit_code ?? null,
+      usage: memJob?.execution_audit?.usage ?? memJob?.runCtx?.liveStats?.usage ?? meta.usage ?? null,
+      context_metrics: memJob?.context_metrics ?? meta.context_metrics ?? null,
+      live_stats: memJob?.runCtx?.liveStats || null,
+      prompt: {
+        text: promptClip.text,
+        truncated: promptClip.truncated,
+        full_length: promptClip.full_length,
+      },
+      items,
+      handback,
+      host_facts: hostFacts,
+      has_patch: hasPatch,
+      trace_md_path: traceMdPath || null,
+      trace_md_uri: toFileUri(traceMdPath),
+    };
+  }
+
+  getConversationView({ job_id = null, thread_id = null, view_mode = 'thread', activeJobsMap = null, maxItemChars = 16000 } = {}) {
+    let resolvedThreadId = thread_id || null;
+    let resolvedJobId = job_id || null;
+    const targetRuns = [];
+
+    const getMemOrDiskMeta = (jid) => {
+      const mem = activeJobsMap?.get(jid);
+      if (mem) return { ...mem.runCtx.meta, thread_id: mem.thread_id || mem.runCtx.meta.thread_id, status: mem.status };
+      return this.getRunMeta(jid);
+    };
+
+    if (resolvedJobId) {
+      const meta = getMemOrDiskMeta(resolvedJobId);
+      if (!meta) {
+        throw new Error(`Unknown job_id: ${resolvedJobId}`);
+      }
+      if (!resolvedThreadId && meta.thread_id) {
+        resolvedThreadId = meta.thread_id;
+      }
+      if (view_mode === 'thread' && resolvedThreadId) {
+        const summaries = this.listThreadSummaries(activeJobsMap, { limit: 200 });
+        const threadRec = summaries.find((t) => t.thread_id === resolvedThreadId);
+        if (threadRec && threadRec.turns.length > 0) {
+          for (const t of threadRec.turns) {
+            const m = getMemOrDiskMeta(t.job_id);
+            if (m) targetRuns.push(m);
+          }
+        } else {
+          targetRuns.push(meta);
+        }
+      } else {
+        targetRuns.push(meta);
+      }
+    } else if (resolvedThreadId) {
+      const summaries = this.listThreadSummaries(activeJobsMap, { limit: 200 });
+      const threadRec = summaries.find((t) => t.thread_id === resolvedThreadId);
+      if (threadRec && threadRec.turns.length > 0) {
+        for (const t of threadRec.turns) {
+          const m = getMemOrDiskMeta(t.job_id);
+          if (m) targetRuns.push(m);
+        }
+      }
+      if (targetRuns.length === 0) {
+        throw new Error(`No runs found for thread_id: ${resolvedThreadId}`);
+      }
+      resolvedJobId = targetRuns[targetRuns.length - 1].job_id;
+    } else {
+      const summaries = this.listThreadSummaries(activeJobsMap, { limit: 1 });
+      if (summaries.length === 0) {
+        return {
+          empty: true,
+          thread_id: null,
+          job_id: null,
+          view_mode,
+          turns: [],
+        };
+      }
+      const top = summaries[0];
+      resolvedThreadId = top.thread_id || null;
+      resolvedJobId = top.latest_job_id;
+      for (const t of top.turns) {
+        const m = getMemOrDiskMeta(t.job_id);
+        if (m) targetRuns.push(m);
+      }
+    }
+
+    const turns = targetRuns.map((meta) =>
+      this._buildTurnConversation(meta, {
+        memJob: activeJobsMap?.get(meta.job_id) || null,
+        maxItemChars,
+      }),
+    );
+
+    const anyRunning = turns.some((t) => t.status === 'running');
+    const latestTurn = turns[turns.length - 1] || null;
+    return {
+      empty: false,
+      thread_id: resolvedThreadId || latestTurn?.thread_id || null,
+      job_id: resolvedJobId || latestTurn?.job_id || null,
+      view_mode,
+      status: anyRunning ? 'running' : latestTurn?.status || 'unknown',
+      turns,
+    };
+  }
+
+  getDetailPayload(jobId, { kind = 'event', seq, raw_line, maxChars = 200000 } = {}, activeJobsMap = null) {
+    if (!jobId) throw new Error('job_id is required');
+    const mem = activeJobsMap?.get(jobId) || null;
+    const runDir = mem?.runCtx?.files?.runDir || this.resolveRunDir(jobId);
+    if (!runDir) throw new Error(`Unknown job_id: ${jobId}`);
+
+    if (kind === 'prompt') {
+      const p = path.join(runDir, 'prompt.md');
+      const raw = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+      const clip = clipText(raw, maxChars);
+      return { job_id: jobId, kind, ...clip };
+    }
+    if (kind === 'diff') {
+      const p = path.join(runDir, 'changes.patch');
+      const raw = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+      const clip = clipText(raw, maxChars);
+      return { job_id: jobId, kind, ...clip };
+    }
+    if (kind === 'stderr') {
+      const p = path.join(runDir, 'stderr.log');
+      const raw = fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : '';
+      const clip = clipText(raw, maxChars, { keepTail: true });
+      return { job_id: jobId, kind, ...clip };
+    }
+    if (kind === 'trace_md') {
+      const activeCtx = mem && mem.status === 'running' ? mem.runCtx : null;
+      const md = this.readAuditMarkdown(jobId, { start_line: 1, end_line: 5000 }, activeCtx);
+      const clip = clipText(md.content, maxChars);
+      return { job_id: jobId, kind, ...clip };
+    }
+
+    const detail = this.getEventDetail(jobId, { seq, raw_line });
+    const rawItem = detail.raw_event?.item || detail.raw_event?.params?.item || null;
+    let fullText = '';
+    if (rawItem) {
+      if (rawItem.type === 'reasoning') {
+        fullText = rawItem.text || joinTextParts(rawItem.summary) || joinTextParts(rawItem.content) || '';
+      } else if (rawItem.type === 'agent_message' || rawItem.type === 'agentMessage') {
+        fullText = rawItem.text || '';
+      } else {
+        fullText = rawItem.aggregated_output ?? rawItem.aggregatedOutput ?? rawItem.output ?? rawItem.stdout ?? '';
+      }
+    }
+    const clip = clipText(String(fullText || JSON.stringify(detail.raw_event, null, 2)), maxChars);
+    return {
+      job_id: jobId,
+      kind: 'event',
+      seq: detail.normalized?.seq ?? seq ?? null,
+      raw_line: detail.normalized?.raw_line ?? raw_line ?? null,
+      ...clip,
+      normalized: detail.normalized,
+      raw_event: detail.raw_event,
     };
   }
 }
