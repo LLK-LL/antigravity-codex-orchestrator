@@ -52,7 +52,7 @@ node scripts/install-plugin.mjs --mode copy
 - `CODEX_MCP_BACKEND`: Default backend (`'exec'` or `'app-server'`).
 - `CODEX_MCP_DEFAULT_PROVIDER` / `CODEX_MCP_DEFAULT_MODEL` / `CODEX_MCP_DEFAULT_SANDBOX`: Optional defaults.
 - `CODEX_MCP_MAX_CONCURRENCY`: Max concurrent Codex jobs (default `4`).
-- `CODEX_MCP_DEFAULT_WAIT_SECONDS`: Default sync wait before returning `running` (default `90`).
+- `CODEX_MCP_DEFAULT_WAIT_SECONDS`: Default sync wait before returning `running` (default `240`; `codex_wait` defaults `timeout_seconds` to `250`).
 
 ## Testing & Benchmark
 

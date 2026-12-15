@@ -103,9 +103,22 @@ export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEA
   };
 }
 
-function buildUntrackedUnifiedDiff(relPath, absPath) {
+export const MAX_UNTRACKED_DIFF_FILE_BYTES = 256 * 1024;
+export const MAX_TOTAL_PATCH_BYTES = 2 * 1024 * 1024;
+export const MAX_UNTRACKED_FILES_IN_PATCH = 50;
+
+function buildUntrackedUnifiedDiff(relPath, absPath, maxFileBytes = MAX_UNTRACKED_DIFF_FILE_BYTES) {
   let content;
   try {
+    const stat = fs.statSync(absPath);
+    if (stat.size > maxFileBytes) {
+      return [
+        `diff --git a/${relPath} b/${relPath}`,
+        'new file mode 100644',
+        `# Skipped inline diff: file size (${stat.size} bytes) exceeds ${maxFileBytes} byte cap`,
+        '',
+      ].join('\n');
+    }
     const buf = fs.readFileSync(absPath);
     // Skip binary files
     if (buf.includes(0)) {
@@ -150,7 +163,13 @@ function parsePorcelainLine(line) {
   return { code, path: toPosix(filePath), action };
 }
 
-export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDirtySnapshot = null }) {
+export async function captureChanges({
+  cwd,
+  baselineDirtyFiles = [],
+  baselineDirtySnapshot = null,
+  maxFileBytes = MAX_UNTRACKED_DIFF_FILE_BYTES,
+  maxTotalPatchBytes = MAX_TOTAL_PATCH_BYTES,
+}) {
   const repoInfo = await inspectRepo(cwd);
   if (!repoInfo.is_git_repo) {
     return {
@@ -158,6 +177,8 @@ export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDir
       changed_files: [],
       diff_stat: '',
       patch_text: '',
+      patch_truncated: false,
+      skipped_untracked_inline_count: 0,
       head_commit: null,
     };
   }
@@ -186,6 +207,8 @@ export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDir
       changed_files: [],
       diff_stat: '',
       patch_text: '',
+      patch_truncated: false,
+      skipped_untracked_inline_count: 0,
       head_commit: repoInfo.head_commit,
     };
   }
@@ -199,6 +222,7 @@ export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDir
   }
 
   let patchText = '';
+  let patchTruncated = false;
   try {
     const { stdout } = await runGit(['diff'], cwd);
     patchText = stdout;
@@ -206,17 +230,59 @@ export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDir
     patchText = '';
   }
 
-  // Append untracked files (only those newly created/modified in this turn) to patch_text & diff_stat
+  if (Buffer.byteLength(patchText, 'utf8') > maxTotalPatchBytes) {
+    const sliced = Buffer.from(patchText, 'utf8').subarray(0, maxTotalPatchBytes).toString('utf8');
+    patchText = `${sliced}\n# [codex-orchestrator] patch truncated at ${maxTotalPatchBytes} byte cap\n`;
+    patchTruncated = true;
+  }
+
+  // Append untracked files (only those newly created/modified in this turn) with size & count caps
   const changedPathSet = new Set(changedFiles.map((f) => f.path));
   const untracked = parsed.filter((item) => item.code === '??' && changedPathSet.has(item.path));
+  let skippedUntrackedInlineCount = 0;
   if (untracked.length > 0) {
     const untrackedDiffs = [];
     const untrackedStats = [];
+    let runningBytes = Buffer.byteLength(patchText, 'utf8');
+    let inlinedCount = 0;
+
     for (const item of untracked) {
       const abs = path.join(cwd, item.path);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-        untrackedDiffs.push(buildUntrackedUnifiedDiff(item.path, abs));
-        untrackedStats.push(` ${item.path} (new file)`);
+      let isFile = false;
+      try {
+        isFile = fs.existsSync(abs) && fs.statSync(abs).isFile();
+      } catch {
+        isFile = false;
+      }
+      if (!isFile) continue;
+
+      untrackedStats.push(` ${item.path} (new file)`);
+
+      if (inlinedCount >= MAX_UNTRACKED_FILES_IN_PATCH || runningBytes >= maxTotalPatchBytes) {
+        untrackedDiffs.push(
+          `diff --git a/${item.path} b/${item.path}\nnew file mode 100644\n# Skipped inline diff: patch cap reached\n`,
+        );
+        skippedUntrackedInlineCount += 1;
+        patchTruncated = true;
+        continue;
+      }
+
+      const diffBlock = buildUntrackedUnifiedDiff(item.path, abs, maxFileBytes);
+      const blockBytes = Buffer.byteLength(diffBlock, 'utf8');
+      if (diffBlock.includes('# Skipped inline diff:')) {
+        untrackedDiffs.push(diffBlock);
+        skippedUntrackedInlineCount += 1;
+        patchTruncated = true;
+      } else if (runningBytes + blockBytes > maxTotalPatchBytes) {
+        untrackedDiffs.push(
+          `diff --git a/${item.path} b/${item.path}\nnew file mode 100644\n# Skipped inline diff: total patch cap (${maxTotalPatchBytes} bytes) reached\n`,
+        );
+        skippedUntrackedInlineCount += 1;
+        patchTruncated = true;
+      } else {
+        untrackedDiffs.push(diffBlock);
+        runningBytes += blockBytes;
+        inlinedCount += 1;
       }
     }
     if (untrackedDiffs.length > 0) {
@@ -232,6 +298,8 @@ export async function captureChanges({ cwd, baselineDirtyFiles = [], baselineDir
     changed_files: changedFiles,
     diff_stat: diffStat,
     patch_text: patchText,
+    patch_truncated: patchTruncated,
+    skipped_untracked_inline_count: skippedUntrackedInlineCount,
     head_commit: repoInfo.head_commit,
   };
 }

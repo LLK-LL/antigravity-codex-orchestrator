@@ -29,7 +29,7 @@ export function registerCodexTools(server, jobManager) {
           backend: { type: 'string', enum: ['exec', 'app-server'], default: 'exec', description: 'Execution backend (exec default; app-server enables live steer/interrupt/compact).' },
           reasoning_effort: { type: 'string', enum: ['low', 'medium', 'high', 'xhigh'] },
           extra_config: { type: 'array', items: { type: 'string' }, description: 'Extra -c key=value overrides.' },
-          wait_seconds: { type: 'number', description: 'Seconds to wait before returning running status (0 for immediate async).' },
+          wait_seconds: { type: 'number', description: 'Seconds to wait before returning running status (default 240; prefer blocking wait for single tasks, set 0 only for parallel multi-worktree fan-out).' },
         },
       },
     },
@@ -78,7 +78,7 @@ export function registerCodexTools(server, jobManager) {
         properties: {
           job_ids: { type: 'array', items: { type: 'string' }, minItems: 1 },
           mode: { type: 'string', enum: ['any', 'all'], default: 'all' },
-          timeout_seconds: { type: 'number', default: 120 },
+          timeout_seconds: { type: 'number', default: 250 },
         },
       },
     },

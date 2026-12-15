@@ -6,7 +6,7 @@ import { registerCodexTools } from './tools.mjs';
 
 const server = new McpServer({
   name: 'codex-orchestrator',
-  version: '0.2.0',
+  version: '0.2.1',
 });
 
 const jobManager = new JobManager({

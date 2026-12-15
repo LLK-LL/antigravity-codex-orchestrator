@@ -309,11 +309,27 @@ export class JobManager {
         const durationMs = Date.parse(endedAt) - Date.parse(startedAt);
         const finalStatus = res.cancelled ? 'cancelled' : res.exitCode === 0 ? 'completed' : 'failed';
 
-        const changes = await captureChanges({
-          cwd: execCwd,
-          baselineDirtyFiles: workspaceMode === 'worktree' ? [] : job.baseline_dirty_files,
-          baselineDirtySnapshot: workspaceMode === 'worktree' ? null : job.baseline_dirty_snapshot,
-        });
+        let changes;
+        let captureError = null;
+        try {
+          changes = await captureChanges({
+            cwd: execCwd,
+            baselineDirtyFiles: workspaceMode === 'worktree' ? [] : job.baseline_dirty_files,
+            baselineDirtySnapshot: workspaceMode === 'worktree' ? null : job.baseline_dirty_snapshot,
+          });
+        } catch (err) {
+          captureError = err.message || String(err);
+          this.traceStore.appendStderr(runCtx, `\n[codex-orchestrator] captureChanges error (handback preserved): ${err.stack || err.message}\n`);
+          changes = {
+            is_git_repo: repoInfo?.is_git_repo ?? false,
+            changed_files: [],
+            diff_stat: '',
+            patch_text: '',
+            patch_truncated: false,
+            skipped_untracked_inline_count: 0,
+            head_commit: repoInfo?.head_commit ?? null,
+          };
+        }
         const scopeCheck = checkOutOfScope(changes.changed_files, ownedPaths, readonlyPaths);
         const hostFacts = {
           is_git_repo: changes.is_git_repo,
@@ -321,6 +337,11 @@ export class JobManager {
           changed_files: changes.changed_files,
           diff_stat: changes.diff_stat,
           out_of_scope_edits: scopeCheck.out_of_scope_edits,
+          ...(changes.patch_truncated ? { patch_truncated: true } : {}),
+          ...(changes.skipped_untracked_inline_count > 0
+            ? { skipped_untracked_inline_count: changes.skipped_untracked_inline_count }
+            : {}),
+          ...(captureError ? { capture_error: captureError } : {}),
           ...(cwdMismatchWarning ? { cwd_mismatch_warning: cwdMismatchWarning } : {}),
         };
         const executionAudit = buildExecutionAudit(runCtx.timelineEvents);
@@ -776,7 +797,7 @@ export class JobManager {
     });
   }
 
-  async waitForJobs({ job_ids, mode = 'all', timeout_seconds = 120 } = {}) {
+  async waitForJobs({ job_ids, mode = 'all', timeout_seconds = 250 } = {}) {
     if (!Array.isArray(job_ids) || job_ids.length === 0) {
       throw new Error('job_ids array is required');
     }

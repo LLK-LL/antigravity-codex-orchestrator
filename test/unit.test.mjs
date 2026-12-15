@@ -154,6 +154,32 @@ test('worktree lifecycle: create, capture untracked + tracked, out-of-scope chec
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+test('captureChanges skips inline diff body for oversized untracked files without crashing', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-large-patch-'));
+  const repoDir = path.join(tmpRoot, 'repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, 'init.txt'), 'init\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  // Create a 300 KB untracked file (exceeds 256 KB default cap)
+  fs.writeFileSync(path.join(repoDir, 'huge_output.txt'), 'A'.repeat(300 * 1024), 'utf8');
+
+  const changes = await captureChanges({ cwd: repoDir });
+  assert.equal(changes.changed_files.length, 1);
+  assert.equal(changes.changed_files[0].path, 'huge_output.txt');
+  assert.match(changes.diff_stat, /huge_output\.txt \(new file\)/);
+  assert.match(changes.patch_text, /# Skipped inline diff:/);
+  assert.equal(changes.patch_truncated, true);
+  assert.equal(changes.skipped_untracked_inline_count, 1);
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
 test('TraceStore persists prompt, raw_events, timeline, trace.md and supports search/event replay', () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-trace-test-'));
   const store = new TraceStore(stateDir);
@@ -279,6 +305,32 @@ enabled = false
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+test('captureChanges skips inline diff body for oversized untracked files without crashing', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-large-patch-'));
+  const repoDir = path.join(tmpRoot, 'repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, 'init.txt'), 'init\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  // Create a 300 KB untracked file (exceeds 256 KB default cap)
+  fs.writeFileSync(path.join(repoDir, 'huge_output.txt'), 'A'.repeat(300 * 1024), 'utf8');
+
+  const changes = await captureChanges({ cwd: repoDir });
+  assert.equal(changes.changed_files.length, 1);
+  assert.equal(changes.changed_files[0].path, 'huge_output.txt');
+  assert.match(changes.diff_stat, /huge_output\.txt \(new file\)/);
+  assert.match(changes.patch_text, /# Skipped inline diff:/);
+  assert.equal(changes.patch_truncated, true);
+  assert.equal(changes.skipped_untracked_inline_count, 1);
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
 test('evaluateContextPressure detects low/medium/high pressure and synthesizes handover_seed', () => {
   const low = evaluateContextPressure({
     usage: { input_tokens: 5000, cached_input_tokens: 2500, output_tokens: 200 },
@@ -355,6 +407,32 @@ test('inspectLauncherDetails resolves 0.177.4 codex.exe past python312/tools', (
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+test('captureChanges skips inline diff body for oversized untracked files without crashing', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-large-patch-'));
+  const repoDir = path.join(tmpRoot, 'repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, 'init.txt'), 'init\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  // Create a 300 KB untracked file (exceeds 256 KB default cap)
+  fs.writeFileSync(path.join(repoDir, 'huge_output.txt'), 'A'.repeat(300 * 1024), 'utf8');
+
+  const changes = await captureChanges({ cwd: repoDir });
+  assert.equal(changes.changed_files.length, 1);
+  assert.equal(changes.changed_files[0].path, 'huge_output.txt');
+  assert.match(changes.diff_stat, /huge_output\.txt \(new file\)/);
+  assert.match(changes.patch_text, /# Skipped inline diff:/);
+  assert.equal(changes.patch_truncated, true);
+  assert.equal(changes.skipped_untracked_inline_count, 1);
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
 test('dirty-repo baseline snapshot ignores pre-existing untracked/modified files on read-only and edited turns', async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-dirty-test-'));
   const repoDir = path.join(tmpRoot, 'repo');
@@ -399,6 +477,32 @@ test('dirty-repo baseline snapshot ignores pre-existing untracked/modified files
   const paths = edited.changed_files.map((f) => f.path).sort();
   assert.deepEqual(paths, ['nested/new_file.txt', 'tracked.txt']);
   assert.doesNotMatch(edited.patch_text, /preexisting\.txt/);
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+test('captureChanges skips inline diff body for oversized untracked files without crashing', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-large-patch-'));
+  const repoDir = path.join(tmpRoot, 'repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, 'init.txt'), 'init\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  // Create a 300 KB untracked file (exceeds 256 KB default cap)
+  fs.writeFileSync(path.join(repoDir, 'huge_output.txt'), 'A'.repeat(300 * 1024), 'utf8');
+
+  const changes = await captureChanges({ cwd: repoDir });
+  assert.equal(changes.changed_files.length, 1);
+  assert.equal(changes.changed_files[0].path, 'huge_output.txt');
+  assert.match(changes.diff_stat, /huge_output\.txt \(new file\)/);
+  assert.match(changes.patch_text, /# Skipped inline diff:/);
+  assert.equal(changes.patch_truncated, true);
+  assert.equal(changes.skipped_untracked_inline_count, 1);
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
@@ -463,6 +567,32 @@ type = "stdio"
     if (oldEnvCodexHome === undefined) delete process.env.CODEX_HOME;
     else process.env.CODEX_HOME = oldEnvCodexHome;
   }
+
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+test('captureChanges skips inline diff body for oversized untracked files without crashing', async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-large-patch-'));
+  const repoDir = path.join(tmpRoot, 'repo');
+  fs.mkdirSync(repoDir, { recursive: true });
+
+  execFileSync('git', ['init'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir });
+  fs.writeFileSync(path.join(repoDir, 'init.txt'), 'init\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: repoDir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
+
+  // Create a 300 KB untracked file (exceeds 256 KB default cap)
+  fs.writeFileSync(path.join(repoDir, 'huge_output.txt'), 'A'.repeat(300 * 1024), 'utf8');
+
+  const changes = await captureChanges({ cwd: repoDir });
+  assert.equal(changes.changed_files.length, 1);
+  assert.equal(changes.changed_files[0].path, 'huge_output.txt');
+  assert.match(changes.diff_stat, /huge_output\.txt \(new file\)/);
+  assert.match(changes.patch_text, /# Skipped inline diff:/);
+  assert.equal(changes.patch_truncated, true);
+  assert.equal(changes.skipped_untracked_inline_count, 1);
 
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });

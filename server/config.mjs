@@ -20,7 +20,7 @@ function parseIntEnv(name, fallback) {
 
 export function getConfig() {
   const maxConcurrencyRaw = parseIntEnv('CODEX_MCP_MAX_CONCURRENCY', 4);
-  const defaultWaitRaw = parseIntEnv('CODEX_MCP_DEFAULT_WAIT_SECONDS', 90);
+  const defaultWaitRaw = parseIntEnv('CODEX_MCP_DEFAULT_WAIT_SECONDS', 240);
 
   return {
     codexBin: process.env.CODEX_BIN || null,
@@ -31,7 +31,7 @@ export function getConfig() {
     defaultLeanMode: process.env.CODEX_MCP_LEAN_MODE !== 'false',
     defaultBackend: process.env.CODEX_MCP_BACKEND || 'exec',
     maxConcurrency: maxConcurrencyRaw > 0 ? maxConcurrencyRaw : 4,
-    defaultWaitSeconds: defaultWaitRaw >= 0 ? defaultWaitRaw : 90,
+    defaultWaitSeconds: defaultWaitRaw >= 0 ? defaultWaitRaw : 240,
     warnInputTokens: parseIntEnv('CODEX_MCP_WARN_INPUT_TOKENS', 80000),
     highInputTokens: parseIntEnv('CODEX_MCP_HIGH_INPUT_TOKENS', 120000),
     warnTurns: parseIntEnv('CODEX_MCP_WARN_TURNS', 3),
