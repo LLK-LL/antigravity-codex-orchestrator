@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sanitizeConversationId, writeHostContextUpdate } from '../server/host-conversation.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 
@@ -239,6 +240,7 @@ function createFreshState(inputHash, turnStartStep = 0) {
     codexCompleted: false,
     pendingJobIds: [],
     pendingBatchIds: [],
+    batchJobs: {},
     exitedPlanMode: false,
     askedUser: false,
     orientationCalls: 0,
@@ -294,7 +296,10 @@ function findRunningJobsInIndex(mcpStateDir, { jobIds = null, sinceMs = null, cw
       }
     }
     if (Array.isArray(jobIds) && jobIds.length > 0) {
-      return jobIds.filter((id) => byId.get(id)?.status === 'running');
+      return jobIds.filter((id) => {
+        const st = byId.get(id)?.status;
+        return st === 'running' || st === 'queued';
+      });
     }
     const normCwd = cwd ? (process.platform === 'win32' ? path.resolve(cwd).toLowerCase() : path.resolve(cwd)) : null;
     const running = [];
@@ -314,6 +319,20 @@ function findRunningJobsInIndex(mcpStateDir, { jobIds = null, sinceMs = null, cw
   } catch {
     return [];
   }
+}
+
+function syncPendingBatches(state) {
+  const pendingSet = new Set(Array.isArray(state.pendingJobIds) ? state.pendingJobIds : []);
+  const batchJobs = state.batchJobs && typeof state.batchJobs === 'object' ? state.batchJobs : {};
+  state.pendingBatchIds = (Array.isArray(state.pendingBatchIds) ? state.pendingBatchIds : []).filter((bid) => {
+    const jobs = batchJobs[bid];
+    if (!Array.isArray(jobs) || jobs.length === 0) return pendingSet.size > 0;
+    const anyStillPending = jobs.some((id) => pendingSet.has(id));
+    if (!anyStillPending) {
+      delete batchJobs[bid];
+    }
+    return anyStillPending;
+  });
 }
 
 function extractResponseRunningStatus(payload = {}) {
@@ -400,17 +419,156 @@ function computeInputHash(lastUserInput) {
   return createHash('sha256').update(normalizeInputText(lastUserInput), 'utf8').digest('hex');
 }
 
+function extractHostConversationIds(payload = {}, env = process.env) {
+  const payloadDirect = sanitizeConversationId(
+    payload.conversationId ??
+      payload.conversation_id ??
+      payload.common?.conversationId ??
+      payload.common?.conversation_id ??
+      '',
+  );
+  const payloadRoot = sanitizeConversationId(
+    payload.rootConversationId ??
+      payload.root_conversation_id ??
+      payload.parentConversationId ??
+      payload.parent_conversation_id ??
+      payload.common?.rootConversationId ??
+      payload.common?.root_conversation_id ??
+      payload.common?.parentConversationId ??
+      payload.common?.parent_conversation_id ??
+      '',
+  );
+  const directConvId = payloadDirect || sanitizeConversationId(env?.ANTIGRAVITY_CONVERSATION_ID ?? '');
+  const rootConvId =
+    payloadRoot ||
+    (!payloadDirect
+      ? sanitizeConversationId(env?.ANTIGRAVITY_ROOT_CONVERSATION_ID ?? env?.ANTIGRAVITY_PARENT_CONVERSATION_ID ?? '')
+      : '');
+  const mainConvId = rootConvId || directConvId;
+  return {
+    mainConvId,
+    directConvId,
+    isChild: Boolean(directConvId && mainConvId && directConvId !== mainConvId),
+  };
+}
+
+function buildCodexConversationOverwrite(toolCall = {}, cls = {}, mainConvId = '') {
+  if (!mainConvId) return null;
+  if (sanitizeConversationId(cls.mcpArgs?.host_conversation_id || '')) return null;
+  if (cls.bareTool === 'call_mcp_tool') {
+    const rawArgs = toolCall?.args ?? toolCall?.arguments ?? toolCall?.tool_input;
+    const argsObj = parseMaybeJson(rawArgs);
+    const argKey = Object.prototype.hasOwnProperty.call(argsObj, 'Arguments')
+      ? 'Arguments'
+      : Object.prototype.hasOwnProperty.call(argsObj, 'arguments')
+        ? 'arguments'
+        : 'Arguments';
+    const nextInner = { ...(cls.mcpArgs || {}), host_conversation_id: mainConvId };
+    if (typeof argsObj[argKey] === 'string') {
+      return { [argKey]: JSON.stringify(nextInner) };
+    }
+    return { [argKey]: nextInner };
+  }
+  return { host_conversation_id: mainConvId };
+}
+
+function recordHostContextEvent(mcpStateDir, payload = {}, convInfo = {}, dispatchInfo = null) {
+  if (!mcpStateDir || !convInfo?.mainConvId) return;
+  try {
+    const nowIso = new Date().toISOString();
+    const cwd = typeof payload.cwd === 'string' ? payload.cwd.trim() : '';
+    const workspacePaths = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+    const transcriptPath = typeof payload.transcriptPath === 'string' ? payload.transcriptPath.trim() : '';
+    writeHostContextUpdate(mcpStateDir, (ctx) => {
+      ctx.last_active_conversation_id = convInfo.mainConvId;
+      ctx.last_active_at = nowIso;
+      const prev = ctx.conversations[convInfo.mainConvId] || {};
+      ctx.conversations[convInfo.mainConvId] = {
+        ...prev,
+        conversation_id: convInfo.mainConvId,
+        cwd: cwd || prev.cwd || '',
+        workspace_paths: workspacePaths.length > 0 ? workspacePaths : prev.workspace_paths || [],
+        transcript_path: (!convInfo.isChild && transcriptPath) || prev.transcript_path || '',
+        last_seen_at: nowIso,
+      };
+      if (convInfo.isChild && convInfo.directConvId) {
+        ctx.child_to_root[convInfo.directConvId] = convInfo.mainConvId;
+      }
+      if (dispatchInfo) {
+        ctx.pending_dispatches.push({
+          id: `${Date.now()}_${randomBytes(3).toString('hex')}`,
+          ts: Date.now(),
+          conversation_id: convInfo.mainConvId,
+          tool_name: dispatchInfo.toolName || '',
+          cwd: dispatchInfo.cwd || cwd || '',
+          key_text: String(dispatchInfo.keyText || '').slice(0, 120),
+        });
+      }
+      return ctx;
+    });
+  } catch {
+    // fail-open: never block hooks on host context persistence errors
+  }
+}
+
 export function handleHookEvent(payload = {}, options = {}) {
   const env = options.env || process.env;
   const eventName = extractEventName(payload, options);
   const cfg = resolveGuardConfig(env);
+  const convInfo = extractHostConversationIds(payload, env);
+  const mcpStateDir = resolveMcpStateDir(env);
+
+  if (eventName === 'SessionStart') {
+    recordHostContextEvent(mcpStateDir, payload, convInfo);
+    return {};
+  }
+
+  let preClassified = null;
+  let codexOverwrite = null;
+  if (eventName === 'PreToolUse') {
+    const toolCall =
+      payload.toolCall ??
+      (typeof payload.tool_name === 'string'
+        ? { name: payload.tool_name, args: payload.tool_input ?? {} }
+        : {});
+    preClassified = classifyToolCall(toolCall);
+    const isCodexDispatchOrInspector =
+      preClassified.category === 'codex_dispatch' || preClassified.toolName === 'codex_open_inspector';
+    recordHostContextEvent(
+      mcpStateDir,
+      payload,
+      convInfo,
+      isCodexDispatchOrInspector
+        ? {
+            toolName: preClassified.toolName,
+            cwd: preClassified.mcpArgs?.cwd || payload.cwd || '',
+            keyText:
+              preClassified.mcpArgs?.title ||
+              preClassified.mcpArgs?.goal ||
+              preClassified.mcpArgs?.review_feedback ||
+              '',
+          }
+        : null,
+    );
+    if (isCodexDispatchOrInspector) {
+      codexOverwrite = buildCodexConversationOverwrite(toolCall, preClassified, convInfo.mainConvId);
+    }
+  } else if (eventName === 'PreInvocation') {
+    recordHostContextEvent(mcpStateDir, payload, convInfo);
+  }
 
   if (!cfg.enabled) {
+    if (eventName === 'PreToolUse' && codexOverwrite) {
+      return { decision: 'allow', overwrite: codexOverwrite };
+    }
     return passThroughResponse(eventName);
   }
 
   const lastUserInput = extractLastUserInput(payload);
   if (!isCodexOrchestratorTurn(lastUserInput)) {
+    if (eventName === 'PreToolUse' && codexOverwrite) {
+      return { decision: 'allow', overwrite: codexOverwrite };
+    }
     return passThroughResponse(eventName);
   }
 
@@ -501,15 +659,17 @@ export function handleHookEvent(payload = {}, options = {}) {
   if (eventName === 'PreToolUse') {
     const existing = readState(statePath);
     let state = existing && existing.inputHash === inputHash ? existing : createFreshState(inputHash, 0);
-    const toolCall =
-      payload.toolCall ??
-      (typeof payload.tool_name === 'string'
-        ? { name: payload.tool_name, args: payload.tool_input ?? {} }
-        : {});
-    const cls = classifyToolCall(toolCall);
+    const cls =
+      preClassified ||
+      classifyToolCall(
+        payload.toolCall ??
+          (typeof payload.tool_name === 'string'
+            ? { name: payload.tool_name, args: payload.tool_input ?? {} }
+            : {}),
+      );
 
     if (cls.category === 'codex_dispatch' || cls.category === 'codex_control' || cls.category === 'exempt_meta') {
-      return { decision: 'allow' };
+      return codexOverwrite ? { decision: 'allow', overwrite: codexOverwrite } : { decision: 'allow' };
     }
 
     if (!state.dispatched && !state.codexEngaged) {
@@ -593,6 +753,7 @@ export function handleHookEvent(payload = {}, options = {}) {
       }
       state.pendingJobIds = Array.isArray(state.pendingJobIds) ? state.pendingJobIds : [];
       state.pendingBatchIds = Array.isArray(state.pendingBatchIds) ? state.pendingBatchIds : [];
+      state.batchJobs = state.batchJobs && typeof state.batchJobs === 'object' ? state.batchJobs : {};
 
       const respStatus = extractResponseRunningStatus(payload);
       const isAsyncRun = cls.toolName === 'codex_run' && cls.mcpArgs?.wait_seconds !== undefined && Number(cls.mcpArgs.wait_seconds) === 0;
@@ -603,15 +764,27 @@ export function handleHookEvent(payload = {}, options = {}) {
           for (const jid of respStatus.jobIds || []) {
             if (jid && !state.pendingJobIds.includes(jid)) state.pendingJobIds.push(jid);
           }
-          if (respStatus.batchId && !state.pendingBatchIds.includes(respStatus.batchId)) {
-            state.pendingBatchIds.push(respStatus.batchId);
+          if (respStatus.batchId) {
+            if (!state.pendingBatchIds.includes(respStatus.batchId)) {
+              state.pendingBatchIds.push(respStatus.batchId);
+            }
+            if (Array.isArray(respStatus.jobIds) && respStatus.jobIds.length > 0) {
+              state.batchJobs[respStatus.batchId] = [...respStatus.jobIds];
+            }
           }
           state.asyncPending = true;
           state.codexCompleted = false;
         } else {
           if (respStatus.batchId) {
+            const batchJobIds = state.batchJobs[respStatus.batchId];
+            if (Array.isArray(batchJobIds) && batchJobIds.length > 0) {
+              const doneSet = new Set(batchJobIds);
+              state.pendingJobIds = state.pendingJobIds.filter((id) => !doneSet.has(id));
+            }
+            delete state.batchJobs[respStatus.batchId];
             state.pendingBatchIds = state.pendingBatchIds.filter((b) => b !== respStatus.batchId);
           }
+          syncPendingBatches(state);
           state.asyncPending = state.pendingJobIds.length > 0 || state.pendingBatchIds.length > 0;
           state.codexCompleted = !state.asyncPending;
         }
@@ -634,30 +807,49 @@ export function handleHookEvent(payload = {}, options = {}) {
       state.codexEngaged = true;
       state.pendingJobIds = Array.isArray(state.pendingJobIds) ? state.pendingJobIds : [];
       state.pendingBatchIds = Array.isArray(state.pendingBatchIds) ? state.pendingBatchIds : [];
+      state.batchJobs = state.batchJobs && typeof state.batchJobs === 'object' ? state.batchJobs : {};
 
       if (cls.toolName === 'codex_wait') {
         const respStatus = extractResponseRunningStatus(payload);
+        const waitedJobIds = Array.isArray(cls.mcpArgs?.job_ids) ? cls.mcpArgs.job_ids : [];
+        const waitedBatchId = cls.mcpArgs?.batch_id || respStatus?.batchId || null;
         if (respStatus) {
           if (respStatus.running) {
+            const stillSet = new Set(respStatus.jobIds || []);
+            if (waitedJobIds.length > 0) {
+              const waitedSet = new Set(waitedJobIds);
+              state.pendingJobIds = state.pendingJobIds.filter((id) => !waitedSet.has(id) || stillSet.has(id));
+            } else if (waitedBatchId && Array.isArray(state.batchJobs[waitedBatchId])) {
+              const batchSet = new Set(state.batchJobs[waitedBatchId]);
+              state.pendingJobIds = state.pendingJobIds.filter((id) => !batchSet.has(id) || stillSet.has(id));
+            }
             for (const jid of respStatus.jobIds || []) {
               if (jid && !state.pendingJobIds.includes(jid)) state.pendingJobIds.push(jid);
             }
-            if (respStatus.batchId && !state.pendingBatchIds.includes(respStatus.batchId)) {
-              state.pendingBatchIds.push(respStatus.batchId);
+            if (waitedBatchId) {
+              if (!state.pendingBatchIds.includes(waitedBatchId)) {
+                state.pendingBatchIds.push(waitedBatchId);
+              }
+              state.batchJobs[waitedBatchId] = [...(respStatus.jobIds || [])];
             }
+            syncPendingBatches(state);
             state.asyncPending = true;
             state.codexCompleted = false;
           } else {
-            const waitedJobIds = Array.isArray(cls.mcpArgs?.job_ids) ? cls.mcpArgs.job_ids : [];
             if (waitedJobIds.length > 0) {
-              state.pendingJobIds = state.pendingJobIds.filter((id) => !waitedJobIds.includes(id));
-            } else {
+              const waitedSet = new Set(waitedJobIds);
+              state.pendingJobIds = state.pendingJobIds.filter((id) => !waitedSet.has(id));
+            } else if (waitedBatchId && Array.isArray(state.batchJobs[waitedBatchId])) {
+              const batchSet = new Set(state.batchJobs[waitedBatchId]);
+              state.pendingJobIds = state.pendingJobIds.filter((id) => !batchSet.has(id));
+            } else if (state.pendingBatchIds.length <= 1) {
               state.pendingJobIds = [];
             }
-            const waitedBatchId = cls.mcpArgs?.batch_id || respStatus.batchId;
             if (waitedBatchId) {
+              delete state.batchJobs[waitedBatchId];
               state.pendingBatchIds = state.pendingBatchIds.filter((b) => b !== waitedBatchId);
             }
+            syncPendingBatches(state);
             state.asyncPending = state.pendingJobIds.length > 0 || state.pendingBatchIds.length > 0;
             state.codexCompleted = !state.asyncPending;
           }
@@ -687,11 +879,18 @@ export function handleHookEvent(payload = {}, options = {}) {
           state.pendingJobIds = state.pendingJobIds.filter((id) => id !== cls.mcpArgs.job_id);
         }
         if (cls.mcpArgs?.batch_id) {
-          state.pendingBatchIds = state.pendingBatchIds.filter((b) => b !== cls.mcpArgs.batch_id);
-          if (state.pendingBatchIds.length === 0) {
+          const bid = cls.mcpArgs.batch_id;
+          const batchJobIds = state.batchJobs[bid];
+          if (Array.isArray(batchJobIds) && batchJobIds.length > 0) {
+            const bSet = new Set(batchJobIds);
+            state.pendingJobIds = state.pendingJobIds.filter((id) => !bSet.has(id));
+          } else if (state.pendingBatchIds.length <= 1) {
             state.pendingJobIds = [];
           }
+          delete state.batchJobs[bid];
+          state.pendingBatchIds = state.pendingBatchIds.filter((b) => b !== bid);
         }
+        syncPendingBatches(state);
         if (state.pendingJobIds.length === 0 && state.pendingBatchIds.length === 0) {
           state.asyncPending = false;
           state.codexCompleted = true;

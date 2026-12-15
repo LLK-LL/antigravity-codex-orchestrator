@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { CodexBackend } from './base.mjs';
 import { prepareCodexSpawn } from '../config.mjs';
-import { killProcessTree, parseHandbackFallback } from './exec-backend.mjs';
+import { buildScopedReviewPrompt, killProcessTree, parseHandbackFallback } from './exec-backend.mjs';
 
 function hasConfigKey(extraConfig, key) {
   if (!Array.isArray(extraConfig)) return false;
@@ -100,6 +100,7 @@ export class AppServerBackend extends CodexBackend {
     const pendingRpc = new Map();
     let stdoutBuffer = '';
     let activeThreadId = initialThreadId;
+    let threadStartedEmitted = false;
     let activeTurnId = null;
     let lastAgentText = '';
     let deltaAgentText = '';
@@ -203,6 +204,7 @@ export class AppServerBackend extends CodexBackend {
         if (method === 'thread/started') {
           const tid = params.thread?.id || params.threadId || null;
           if (tid) activeThreadId = tid;
+          threadStartedEmitted = true;
         } else if (method === 'turn/started') {
           const turnId = params.turn?.id || params.turnId || null;
           if (turnId) activeTurnId = turnId;
@@ -332,11 +334,14 @@ export class AppServerBackend extends CodexBackend {
       const resolvedThreadId = threadRes?.thread?.id || threadRes?.threadId || activeThreadId;
       if (resolvedThreadId) {
         activeThreadId = resolvedThreadId;
-        // Emit synthetic thread.started if server didn't emit notification first
-        callbacks?.onEvent?.(
-          JSON.stringify({ method: 'thread/started', params: { thread: { id: resolvedThreadId } } }),
-          { method: 'thread/started', params: { thread: { id: resolvedThreadId } } },
-        );
+        if (!threadStartedEmitted) {
+          threadStartedEmitted = true;
+          // Emit synthetic thread/started only if server didn't emit notification first
+          callbacks?.onEvent?.(
+            JSON.stringify({ method: 'thread/started', params: { thread: { id: resolvedThreadId } } }),
+            { method: 'thread/started', params: { thread: { id: resolvedThreadId } } },
+          );
+        }
       }
 
       let outputSchemaObj = undefined;
@@ -349,8 +354,16 @@ export class AppServerBackend extends CodexBackend {
       }
 
       if (action === 'review') {
-        const targetObj =
-          reviewSpec?.target === 'base' && reviewSpec?.baseBranch
+        const scopedPrompt = buildScopedReviewPrompt({
+          target: reviewSpec?.target,
+          baseBranch: reviewSpec?.baseBranch,
+          commitSha: reviewSpec?.commitSha,
+          title: reviewSpec?.title,
+          promptText,
+        });
+        const targetObj = scopedPrompt
+          ? { type: 'custom', instructions: scopedPrompt }
+          : reviewSpec?.target === 'base' && reviewSpec?.baseBranch
             ? { type: 'baseBranch', branch: reviewSpec.baseBranch }
             : reviewSpec?.target === 'commit' && reviewSpec?.commitSha
               ? { type: 'commit', sha: reviewSpec.commitSha, ...(reviewSpec?.title ? { title: reviewSpec.title } : {}) }

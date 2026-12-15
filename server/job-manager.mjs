@@ -23,6 +23,7 @@ import {
 } from './worktree.mjs';
 import { ExecBackend } from './backends/exec-backend.mjs';
 import { AppServerBackend } from './backends/app-server-backend.mjs';
+import { HostConversationTracker } from './host-conversation.mjs';
 
 function makeJobId() {
   return `job_${crypto.randomBytes(4).toString('hex')}`;
@@ -51,9 +52,49 @@ export class JobManager {
     });
     this.jobs = new Map(); // job_id -> job record
     this.batches = new Map(); // batch_id -> batch record
+    this.maxRetainedJobs = options.maxRetainedJobs ?? 200;
+    this.maxRetainedBatches = options.maxRetainedBatches ?? 50;
     this._uiRev = 1;
     this._uiWaiters = new Set();
     this._uiCoalesceTimer = null;
+    this.hostTracker =
+      options.hostTracker ||
+      new HostConversationTracker({
+        stateDir: this.config.stateDir,
+        annotationsDir: options.annotationsDir ?? null,
+        onActiveChange: () => this._notifyUi(50),
+      });
+  }
+
+  close() {
+    if (this._uiCoalesceTimer) {
+      clearTimeout(this._uiCoalesceTimer);
+      this._uiCoalesceTimer = null;
+    }
+    this.hostTracker?.close();
+  }
+
+  _pruneFinishedCaches() {
+    if (this.jobs.size > this.maxRetainedJobs) {
+      for (const [id, job] of this.jobs.entries()) {
+        if (this.jobs.size <= this.maxRetainedJobs) break;
+        if (isTerminalStatus(job.status)) {
+          this.jobs.delete(id);
+        }
+      }
+    }
+    if (this.batches.size > this.maxRetainedBatches) {
+      for (const [bid, batch] of this.batches.entries()) {
+        if (this.batches.size <= this.maxRetainedBatches) break;
+        const allTerminal = (batch.workers || []).every((w) => {
+          const mem = this.jobs.get(w.job_id);
+          return !mem || isTerminalStatus(mem.status);
+        });
+        if (allTerminal) {
+          this.batches.delete(bid);
+        }
+      }
+    }
   }
 
   _bumpUiRevNow() {
@@ -116,11 +157,11 @@ export class JobManager {
         resolved = path.resolve(anchor, raw);
       }
     } else {
-      if (preferParentWorktree && parentMeta?.worktree_path) {
+      if (preferParentWorktree && parentMeta?.worktree_path && fs.existsSync(parentMeta.worktree_path)) {
         resolved = path.resolve(parentMeta.worktree_path);
-      } else if (parentMeta?.cwd && !hostRoot) {
+      } else if (parentMeta?.cwd && !hostRoot && fs.existsSync(parentMeta.cwd)) {
         resolved = path.resolve(parentMeta.cwd);
-      } else if (preferParentWorktree && parentMeta?.cwd) {
+      } else if (preferParentWorktree && parentMeta?.cwd && fs.existsSync(parentMeta.cwd)) {
         resolved = path.resolve(parentMeta.cwd);
       } else if (hostRoot) {
         resolved = path.resolve(hostRoot);
@@ -174,6 +215,17 @@ export class JobManager {
     return count;
   }
 
+  _countScopedStatus(status, { scope = 'all', hostConversationId = null } = {}) {
+    let count = 0;
+    for (const job of this.jobs.values()) {
+      if (job.status !== status) continue;
+      if (this.traceStore._matchesConversationScope(job.host_conversation_id || null, { scope, hostConversationId })) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   _assertConcurrency({ allowQueue = true, isWrite = true } = {}) {
     if (!allowQueue && !this.scheduler.canStartImmediately({ isWrite })) {
       const stats = this.scheduler.getStats();
@@ -211,6 +263,7 @@ export class JobManager {
       return {
         job_id: job.job_id,
         thread_id: job.thread_id || null,
+        host_conversation_id: job.host_conversation_id || null,
         batch_id: job.batch_id || null,
         role: job.role || 'worker',
         worker_name: job.worker_name || null,
@@ -232,6 +285,7 @@ export class JobManager {
       return {
         job_id: job.job_id,
         thread_id: job.runCtx.liveStats.thread_id || job.thread_id || null,
+        host_conversation_id: job.host_conversation_id || null,
         batch_id: job.batch_id || null,
         role: job.role || 'worker',
         worker_name: job.worker_name || null,
@@ -259,6 +313,7 @@ export class JobManager {
       job_id: job.job_id,
       thread_id: job.thread_id || null,
       parent_job_id: job.parent_job_id || null,
+      host_conversation_id: job.host_conversation_id || null,
       batch_id: job.batch_id || null,
       role: job.role || 'worker',
       worker_name: job.worker_name || null,
@@ -301,10 +356,13 @@ export class JobManager {
     ownedPaths = null,
     readonlyPaths = [],
     parentJobId = null,
+    hostConversationId = null,
+    hostConversationTitle = null,
     batchId = null,
     batchTitle = null,
     role = 'worker',
     workerName = null,
+    workerIndex = null,
     dependsOn = [],
     checkDependencies = null,
     buildPromptLate = null,
@@ -330,10 +388,13 @@ export class JobManager {
         job_id: jobId,
         thread_id: initialThreadId,
         parent_job_id: parentJobId,
+        host_conversation_id: hostConversationId,
+        host_conversation_title: hostConversationTitle,
         batch_id: batchId,
         batch_title: batchTitle,
         role,
         worker_name: workerName,
+        worker_index: Number.isInteger(workerIndex) ? workerIndex : null,
         depends_on: dependsOn,
         turn_number: turnNumber,
         action,
@@ -369,10 +430,13 @@ export class JobManager {
       job_id: jobId,
       thread_id: initialThreadId,
       parent_job_id: parentJobId,
+      host_conversation_id: hostConversationId,
+      host_conversation_title: hostConversationTitle,
       batch_id: batchId,
       batch_title: batchTitle,
       role,
       worker_name: workerName,
+      worker_index: Number.isInteger(workerIndex) ? workerIndex : null,
       depends_on: dependsOn,
       turn_number: turnNumber,
       action,
@@ -393,6 +457,7 @@ export class JobManager {
       workspace_mode: workspaceMode,
       worktree_path: worktreeInfo?.worktree_path || null,
       branch_name: worktreeInfo?.branch_name || null,
+      base_commit: worktreeInfo?.base_commit || null,
       owned_paths: ownedPaths,
       readonly_paths: readonlyPaths,
       baseline_dirty_files: repoInfo?.dirty_files || [],
@@ -410,9 +475,10 @@ export class JobManager {
     };
 
     this.jobs.set(jobId, job);
+    this._pruneFinishedCaches();
     this._notifyUi(0);
 
-    const finalizeNonRun = (finalStatus, summaryText) => {
+    const finalizeNonRun = (finalStatus, summaryText, releaseSlot = null) => {
       const endedAt = new Date().toISOString();
       const durationMs = Date.parse(endedAt) - Date.parse(job.started_at || queuedAt);
       const fallbackHandback = {
@@ -453,6 +519,8 @@ export class JobManager {
       job.host_facts = hostFacts;
       job.execution_audit = executionAudit;
       job.context_metrics = contextMetrics;
+      job.handle = null;
+      job.cancelFn = null;
 
       this.traceStore.finalizeRun(runCtx, {
         meta: {
@@ -470,6 +538,7 @@ export class JobManager {
       });
 
       this._notifyUi(0);
+      releaseSlot?.();
       resolveDone(job);
     };
 
@@ -477,8 +546,9 @@ export class JobManager {
       finalizeNonRun('cancelled', reason);
     };
 
-    const startCallback = async () => {
+    const startCallback = async (releaseSlot) => {
       if (job.status === 'cancelled' || job.status === 'skipped') {
+        releaseSlot?.();
         resolveDone(job);
         return;
       }
@@ -496,6 +566,7 @@ export class JobManager {
           if (wt) {
             job.worktree_path = wt.worktree_path;
             job.branch_name = wt.branch_name;
+            job.base_commit = wt.base_commit || null;
             job.execCwd = wt.worktree_path;
             execCwd = wt.worktree_path;
             runCtx.meta.cwd = wt.worktree_path;
@@ -504,7 +575,7 @@ export class JobManager {
           }
         } catch (wtErr) {
           this.traceStore.appendStderr(runCtx, `\n[codex-orchestrator] Worktree creation error: ${wtErr.stack || wtErr.message}\n`);
-          finalizeNonRun('failed', `Failed to create worktree: ${wtErr.message}`);
+          finalizeNonRun('failed', `Failed to create worktree: ${wtErr.message}`, releaseSlot);
           return;
         }
       }
@@ -542,7 +613,7 @@ export class JobManager {
         }, { execCwd, promptText: effectivePrompt });
       } catch (spawnSyncErr) {
         this.traceStore.appendStderr(runCtx, `\n[codex-orchestrator] Spawn error: ${spawnSyncErr.stack || spawnSyncErr.message}\n`);
-        finalizeNonRun('failed', `Failed to execute Codex CLI: ${spawnSyncErr.message}`);
+        finalizeNonRun('failed', `Failed to execute Codex CLI: ${spawnSyncErr.message}`, releaseSlot);
         return;
       }
 
@@ -562,6 +633,7 @@ export class JobManager {
           try {
             changes = await captureChanges({
               cwd: execCwd,
+              baseCommit: workspaceMode === 'worktree' ? job.base_commit : null,
               baselineDirtyFiles: workspaceMode === 'worktree' ? [] : job.baseline_dirty_files,
               baselineDirtySnapshot: workspaceMode === 'worktree' ? null : job.baseline_dirty_snapshot,
             });
@@ -607,6 +679,8 @@ export class JobManager {
           job.handback = res.handback;
           job.host_facts = hostFacts;
           job.execution_audit = executionAudit;
+          job.handle = null;
+          job.cancelFn = null;
           if (!job.thread_id && runCtx.liveStats.thread_id) {
             job.thread_id = runCtx.liveStats.thread_id;
           }
@@ -666,6 +740,7 @@ export class JobManager {
           });
 
           this._notifyUi(0);
+          releaseSlot?.();
           resolveDone(job);
         })
         .catch((err) => {
@@ -711,6 +786,8 @@ export class JobManager {
           job.host_facts = hostFacts;
           job.execution_audit = executionAudit;
           job.context_metrics = contextMetrics;
+          job.handle = null;
+          job.cancelFn = null;
 
           this.traceStore.finalizeRun(runCtx, {
             meta: {
@@ -729,6 +806,7 @@ export class JobManager {
           });
 
           this._notifyUi(0);
+          releaseSlot?.();
           resolveDone(job);
         });
     };
@@ -757,10 +835,18 @@ export class JobManager {
     return this._formatJobReport(job);
   }
 
-  async dispatchRun(params) {
+  async dispatchRun(params, callMeta = null) {
     const { cwd: baseCwd, hostRoot, cwdMismatchWarning } = await this._resolveTargetCwd({
       requestedCwd: params.cwd,
       preferParentWorktree: false,
+    });
+
+    const hostConv = this.hostTracker.resolveDispatchConversation({
+      explicitConversationId: params.host_conversation_id || params.conversation_id,
+      callMeta,
+      toolName: 'codex_run',
+      cwd: baseCwd,
+      keyText: params.goal || '',
     });
 
     const repoInfo = await inspectRepo(baseCwd);
@@ -825,6 +911,8 @@ export class JobManager {
       ownedPaths: roleCfg.owned_paths,
       readonlyPaths: roleCfg.readonly_paths,
       parentJobId: null,
+      hostConversationId: hostConv.conversation_id,
+      hostConversationTitle: hostConv.title,
       batchId: params.batch_id || null,
       role: roleCfg.role,
       workerName: params.worker_name || null,
@@ -867,17 +955,20 @@ export class JobManager {
     });
   }
 
-  async dispatchContinue(params) {
+  async dispatchContinue(params, callMeta = null) {
     const { thread_id } = params;
     if (!thread_id) throw new Error('thread_id is required for codex_continue');
 
     const parent = this._findParentByThreadId(thread_id);
     const continueSandbox = params.sandbox || parent?.latestMeta?.sandbox || this.config.defaultSandbox;
     this._assertConcurrency({ allowQueue: params.allow_queue !== false, isWrite: continueSandbox !== 'read-only' });
+    const parentWorktreeExists = Boolean(
+      parent?.latestMeta?.worktree_path && fs.existsSync(parent.latestMeta.worktree_path),
+    );
     const { cwd: execCwd, hostRoot, cwdMismatchWarning } = await this._resolveTargetCwd({
       requestedCwd: params.cwd,
       parentMeta: parent?.latestMeta || null,
-      preferParentWorktree: true,
+      preferParentWorktree: parentWorktreeExists,
     });
     const baseCwd = path.resolve(parent?.latestMeta?.base_cwd || execCwd);
     const repoInfo = await inspectRepo(execCwd);
@@ -893,15 +984,24 @@ export class JobManager {
 
     const role = parent?.latestMeta?.role || 'worker';
     const workerName = parent?.latestMeta?.worker_name || null;
+    const workerIndex = Number.isInteger(parent?.latestMeta?.worker_index) ? parent.latestMeta.worker_index : null;
     const batchId = parent?.latestMeta?.batch_id || null;
+    const hostConv = this.hostTracker.resolveDispatchConversation({
+      explicitConversationId: params.host_conversation_id || params.conversation_id,
+      callMeta,
+      toolName: 'codex_continue',
+      cwd: execCwd,
+      keyText: params.review_feedback || '',
+      parentConversationId: parent?.latestMeta?.host_conversation_id || null,
+    });
 
     return this._launchJob({
       action: 'continue',
       goal: params.review_feedback,
       baseCwd,
       execCwd,
-      workspaceMode: parent?.latestMeta?.workspace_mode || 'inherit',
-      worktreeInfo: parent?.latestMeta?.worktree_path
+      workspaceMode: parentWorktreeExists ? (parent?.latestMeta?.workspace_mode || 'inherit') : 'inherit',
+      worktreeInfo: parentWorktreeExists
         ? {
             worktree_path: parent.latestMeta.worktree_path,
             branch_name: parent.latestMeta.branch_name,
@@ -917,9 +1017,12 @@ export class JobManager {
           : null,
       readonlyPaths: params.readonly_paths || parent?.latestMeta?.readonly_paths || [],
       parentJobId: parent?.latestMeta?.job_id || null,
+      hostConversationId: hostConv.conversation_id,
+      hostConversationTitle: hostConv.title,
       batchId,
       role,
       workerName,
+      workerIndex,
       turnNumber: (parent?.turnCount || 1) + 1,
       priorRuns: parent?.priorRuns || [],
       initialThreadId: thread_id,
@@ -956,7 +1059,7 @@ export class JobManager {
     });
   }
 
-  async dispatchFork(params) {
+  async dispatchFork(params, callMeta = null) {
     const { thread_id } = params;
     if (!thread_id) throw new Error('thread_id is required for codex_fork');
 
@@ -972,16 +1075,16 @@ export class JobManager {
     const workspaceMode = params.workspace_mode || 'inherit';
     let execCwd = baseCwd;
     let worktreeInfo = null;
+    const jobId = makeJobId();
 
     if (workspaceMode === 'worktree') {
       if (!repoInfo.is_git_repo) {
         throw new Error(`workspace_mode="worktree" requires a Git repository, but ${baseCwd} is not a git repo.`);
       }
-      const preJobId = makeJobId();
       worktreeInfo = await createWorktree({
         repoRoot: repoInfo.repo_root,
         stateDir: this.config.stateDir,
-        jobId: preJobId,
+        jobId,
         baseRef: params.base_ref || 'HEAD',
       });
       execCwd = worktreeInfo.worktree_path;
@@ -999,8 +1102,17 @@ export class JobManager {
       params.backend || parent?.latestMeta?.backend,
     );
     const skipGitCheck = params.skip_git_repo_check ?? !repoInfo.is_git_repo;
+    const hostConv = this.hostTracker.resolveDispatchConversation({
+      explicitConversationId: params.host_conversation_id || params.conversation_id,
+      callMeta,
+      toolName: 'codex_fork',
+      cwd: baseCwd,
+      keyText: params.goal || '',
+      parentConversationId: parent?.latestMeta?.host_conversation_id || null,
+    });
 
     return this._launchJob({
+      jobId,
       action: 'fork',
       goal: params.goal,
       baseCwd,
@@ -1013,6 +1125,8 @@ export class JobManager {
       ownedPaths: Array.isArray(params.owned_paths) ? params.owned_paths : null,
       readonlyPaths: params.readonly_paths || [],
       parentJobId: parent?.latestMeta?.job_id || null,
+      hostConversationId: hostConv.conversation_id,
+      hostConversationTitle: hostConv.title,
       turnNumber: 1,
       priorRuns: [],
       initialThreadId: null, // Fork yields a new thread_id
@@ -1049,11 +1163,18 @@ export class JobManager {
     });
   }
 
-  async dispatchReview(params) {
+  async dispatchReview(params, callMeta = null) {
     this._assertConcurrency({ allowQueue: params.allow_queue !== false, isWrite: false });
     const { cwd: baseCwd, hostRoot, cwdMismatchWarning } = await this._resolveTargetCwd({
       requestedCwd: params.cwd,
       preferParentWorktree: false,
+    });
+    const hostConv = this.hostTracker.resolveDispatchConversation({
+      explicitConversationId: params.host_conversation_id || params.conversation_id,
+      callMeta,
+      toolName: 'codex_review',
+      cwd: baseCwd,
+      keyText: params.title || params.instructions || '',
     });
     const repoInfo = await inspectRepo(baseCwd);
     const skipGitCheck = params.skip_git_repo_check ?? !repoInfo.is_git_repo;
@@ -1076,6 +1197,8 @@ export class JobManager {
       ownedPaths: [],
       readonlyPaths: [],
       parentJobId: null,
+      hostConversationId: hostConv.conversation_id,
+      hostConversationTitle: hostConv.title,
       turnNumber: 1,
       priorRuns: [],
       initialThreadId: null,
@@ -1168,8 +1291,8 @@ export class JobManager {
     let status = 'completed';
     if (counts.running > 0 || counts.queued > 0) status = 'running';
     else if (counts.cancelled === counts.total && counts.total > 0) status = 'cancelled';
-    else if (counts.failed > 0 && counts.completed > 0) status = 'partial_failed';
-    else if (counts.failed > 0 || counts.skipped > 0) status = 'failed';
+    else if ((counts.failed > 0 || counts.cancelled > 0 || counts.skipped > 0) && counts.completed > 0) status = 'partial_failed';
+    else if (counts.failed > 0 || counts.skipped > 0 || counts.cancelled > 0) status = 'failed';
     return { counts, status };
   }
 
@@ -1230,7 +1353,7 @@ export class JobManager {
     };
   }
 
-  async dispatchBatch(params = {}) {
+  async dispatchBatch(params = {}, callMeta = null) {
     const rawTasks = params.tasks;
     if (!Array.isArray(rawTasks) || rawTasks.length === 0) {
       throw new Error('codex_batch requires a non-empty tasks array (1..16 tasks).');
@@ -1260,27 +1383,34 @@ export class JobManager {
 
     let dag = this._validateBatchDag(normalizedTasks);
 
-    // Count preliminary write-capable tasks to determine parallel write batch isolation
-    const prelimWriteCount = normalizedTasks.filter((t) => {
-      const roleCfg = resolveRoleConfig(t.role, t, this.config, { isParallelWriteBatch: false, isGitRepo: batchRepoInfo.is_git_repo });
-      return roleCfg.sandbox !== 'read-only';
-    }).length;
-    const isParallelWriteBatch = prelimWriteCount >= 2;
+    const isMutatingTask = (task, prelimCfg) => {
+      if (prelimCfg.sandbox === 'read-only') return false;
+      if (prelimCfg.preset?.mutatesSource === false) {
+        return Array.isArray(task.owned_paths) && task.owned_paths.length > 0;
+      }
+      return true;
+    };
 
-    const resolvedTasks = normalizedTasks.map((t) => {
-      const roleCfg = resolveRoleConfig(t.role, t, this.config, {
-        isParallelWriteBatch,
+    // Preliminary pass (before serialize edges) to identify mutating write tasks
+    const prelimEntries = normalizedTasks.map((t) => {
+      const prelimCfg = resolveRoleConfig(t.role, t, this.config, {
+        isParallelWriteBatch: false,
         isGitRepo: batchRepoInfo.is_git_repo,
       });
       return {
         ...t,
-        roleCfg,
+        prelimCfg,
+        mutatesSource: isMutatingTask(t, prelimCfg),
       };
     });
 
     const overlapPolicy = params.overlap_policy || 'reject';
     let overlaps = detectOwnedPathOverlaps(
-      resolvedTasks.map((t) => ({ id: t.id, sandbox: t.roleCfg.sandbox, owned_paths: t.roleCfg.owned_paths })),
+      prelimEntries.map((t) => ({
+        id: t.id,
+        sandbox: t.mutatesSource ? t.prelimCfg.sandbox : 'read-only',
+        owned_paths: t.prelimCfg.owned_paths,
+      })),
       { areOrdered: dag.areOrdered },
     );
 
@@ -1294,10 +1424,10 @@ export class JobManager {
     }
 
     if (overlaps.length > 0 && overlapPolicy === 'serialize') {
-      const byId = new Map(resolvedTasks.map((t) => [t.id, t]));
+      const byId = new Map(prelimEntries.map((t) => [t.id, t]));
       for (const ov of overlaps) {
-        const idxA = resolvedTasks.findIndex((t) => t.id === ov.taskA);
-        const idxB = resolvedTasks.findIndex((t) => t.id === ov.taskB);
+        const idxA = prelimEntries.findIndex((t) => t.id === ov.taskA);
+        const idxB = prelimEntries.findIndex((t) => t.id === ov.taskB);
         const earlier = idxA < idxB ? ov.taskA : ov.taskB;
         const later = idxA < idxB ? ov.taskB : ov.taskA;
         const laterTask = byId.get(later);
@@ -1305,8 +1435,43 @@ export class JobManager {
           laterTask.depends_on.push(earlier);
         }
       }
-      dag = this._validateBatchDag(resolvedTasks);
+      dag = this._validateBatchDag(prelimEntries);
       overlaps = [];
+    }
+
+    // Resolve final role config per task based on whether it has any CONCURRENT mutating peer
+    const resolvedTasks = prelimEntries.map((t) => {
+      const hasConcurrentMutatingPeer =
+        t.mutatesSource &&
+        prelimEntries.some((other) => other.id !== t.id && other.mutatesSource && !dag.areOrdered(t.id, other.id));
+      const roleCfg = resolveRoleConfig(t.role, t, this.config, {
+        isParallelWriteBatch: hasConcurrentMutatingPeer,
+        isGitRepo: batchRepoInfo.is_git_repo,
+      });
+      return {
+        ...t,
+        roleCfg,
+      };
+    });
+
+    // Reject impossible combinations where two ordered worktree tasks overlap owned_paths
+    const resolvedById = new Map(resolvedTasks.map((t) => [t.id, t]));
+    for (const t of resolvedTasks) {
+      if (t.roleCfg.workspace_mode !== 'worktree' || !t.mutatesSource) continue;
+      for (const other of resolvedTasks) {
+        if (other.id === t.id || !dag.areOrdered(t.id, other.id)) continue;
+        if (other.roleCfg.workspace_mode === 'worktree' && other.mutatesSource) {
+          const orderedOverlap = detectOwnedPathOverlaps([
+            { id: t.id, sandbox: t.roleCfg.sandbox, owned_paths: t.roleCfg.owned_paths },
+            { id: other.id, sandbox: other.roleCfg.sandbox, owned_paths: other.roleCfg.owned_paths },
+          ]);
+          if (orderedOverlap.length > 0) {
+            throw new Error(
+              `Ordered tasks "${t.id}" and "${other.id}" both use workspace_mode="worktree" with overlapping owned_paths; downstream worktrees branch from HEAD and will not see upstream worktree edits. Split them into separate batches with codex_integrate in between or use workspace_mode="inherit".`,
+            );
+          }
+        }
+      }
     }
 
     const autoIsolateReadonly = params.auto_isolate_readonly !== false;
@@ -1316,7 +1481,7 @@ export class JobManager {
         const siblingOwned = [];
         for (const other of resolvedTasks) {
           if (other.id === t.id) continue;
-          if (other.roleCfg.sandbox === 'read-only') continue;
+          if (!other.mutatesSource) continue;
           if (dag.areOrdered(t.id, other.id)) continue;
           if (Array.isArray(other.roleCfg.owned_paths) && other.roleCfg.owned_paths.length > 0) {
             for (const p of other.roleCfg.owned_paths) {
@@ -1329,8 +1494,31 @@ export class JobManager {
       }
     }
 
+    // Pure pre-validation of every task cwd & git repo BEFORE creating any batch/job records
+    const taskPreJobs = [];
+    for (const t of resolvedTasks) {
+      const taskCwdRes = t.cwd
+        ? await this._resolveTargetCwd({ requestedCwd: t.cwd, preferParentWorktree: false })
+        : { cwd: batchBaseCwd, hostRoot, cwdMismatchWarning };
+      const taskBaseCwd = taskCwdRes.cwd;
+      const taskRepoInfo = taskBaseCwd === batchBaseCwd ? batchRepoInfo : await inspectRepo(taskBaseCwd);
+      const workspaceMode = t.roleCfg.workspace_mode;
+
+      if (workspaceMode === 'worktree' && !taskRepoInfo.is_git_repo) {
+        throw new Error(`Task "${t.id}" requires workspace_mode="worktree" in a Git repo, but ${taskBaseCwd} is not a git repo.`);
+      }
+
+      taskPreJobs.push({
+        ...t,
+        jobId: makeJobId(),
+        taskCwdRes,
+        taskBaseCwd,
+        taskRepoInfo,
+      });
+    }
+
     // Pre-sync lean-codex-home once before launching batch
-    const anyLean = resolvedTasks.some((t) => (t.lean_mode ?? this.config.defaultLeanMode) !== false);
+    const anyLean = taskPreJobs.some((t) => (t.lean_mode ?? this.config.defaultLeanMode) !== false);
     if (anyLean && this.config.stateDir) {
       try {
         const sourceHome = detectSourceCodexHome(null);
@@ -1344,14 +1532,17 @@ export class JobManager {
     }
 
     const batchId = makeBatchId();
-    const batchTitle = params.title || `Batch (${resolvedTasks.length} workers)`;
+    const batchTitle = params.title || `Batch (${taskPreJobs.length} workers)`;
     const createdAt = new Date().toISOString();
+    const hostConv = this.hostTracker.resolveDispatchConversation({
+      explicitConversationId: params.host_conversation_id || params.conversation_id,
+      callMeta,
+      toolName: 'codex_batch',
+      cwd: batchBaseCwd,
+      keyText: params.title || taskPreJobs[0]?.goal || '',
+    });
 
     const taskJobMap = new Map();
-    const taskPreJobs = resolvedTasks.map((t) => ({
-      ...t,
-      jobId: makeJobId(),
-    }));
     for (const t of taskPreJobs) {
       taskJobMap.set(t.id, t.jobId);
     }
@@ -1360,32 +1551,30 @@ export class JobManager {
       batch_id: batchId,
       title: batchTitle,
       cwd: batchBaseCwd,
+      host_conversation_id: hostConv.conversation_id,
+      host_conversation_title: hostConv.title,
       created_at: createdAt,
-      workers: taskPreJobs.map((t) => ({
+      workers: taskPreJobs.map((t, idx) => ({
         id: t.id,
         job_id: t.jobId,
         worker_name: t.worker_name,
+        worker_index: idx,
         role: t.roleCfg.role,
+        goal: truncateText(t.goal || '', 200),
         workspace_mode: t.roleCfg.workspace_mode,
         depends_on: t.depends_on,
         status: 'queued',
       })),
     };
+    this._pruneFinishedCaches();
     this.batches.set(batchId, batchMeta);
     this.traceStore.saveBatchMeta(batchMeta);
 
     const launchPromises = [];
-    for (const t of taskPreJobs) {
-      const taskCwdRes = t.cwd
-        ? await this._resolveTargetCwd({ requestedCwd: t.cwd, preferParentWorktree: false })
-        : { cwd: batchBaseCwd, hostRoot, cwdMismatchWarning };
-      const taskBaseCwd = taskCwdRes.cwd;
-      const taskRepoInfo = taskBaseCwd === batchBaseCwd ? batchRepoInfo : await inspectRepo(taskBaseCwd);
+    for (let idx = 0; idx < taskPreJobs.length; idx += 1) {
+      const t = taskPreJobs[idx];
+      const { taskCwdRes, taskBaseCwd, taskRepoInfo } = t;
       const workspaceMode = t.roleCfg.workspace_mode;
-
-      if (workspaceMode === 'worktree' && !taskRepoInfo.is_git_repo) {
-        throw new Error(`Task "${t.id}" requires workspace_mode="worktree" in a Git repo, but ${taskBaseCwd} is not a git repo.`);
-      }
 
       const leanMode = t.lean_mode ?? this.config.defaultLeanMode;
       const { name: backendName, impl: backendImpl } = this._selectBackend(t.backend || params.backend);
@@ -1449,6 +1638,7 @@ export class JobManager {
             depJob.status === 'cancelled' ||
             depJob.status === 'skipped' ||
             depJob.handback?.status === 'failed' ||
+            depJob.handback?.status === 'blocked' ||
             depJob.handback?.status === 'replan_required'
           ) {
             return {
@@ -1478,10 +1668,13 @@ export class JobManager {
           ownedPaths: t.roleCfg.owned_paths,
           readonlyPaths: t.roleCfg.readonly_paths,
           parentJobId: null,
+          hostConversationId: hostConv.conversation_id,
+          hostConversationTitle: hostConv.title,
           batchId,
           batchTitle,
           role: t.roleCfg.role,
           workerName: t.worker_name,
+          workerIndex: idx,
           dependsOn: t.depends_on,
           checkDependencies,
           buildPromptLate: buildPromptForTask,
@@ -1557,12 +1750,19 @@ export class JobManager {
     const hasWorktreeChanges = reports.some(
       (r) => r.workspace_mode === 'worktree' && r.status === 'completed' && (r.host_facts?.changed_files?.length || 0) > 0,
     );
+    const hasAnyWorktree = reports.some(
+      (r) => r.workspace_mode === 'worktree' && (r.worktree_path || r.branch_name),
+    );
 
     let recommendedNextAction = 'Review worker summaries and deliver final answer.';
     if (stillRunning.length > 0) {
       recommendedNextAction = `Call codex_wait(batch_id="${batchId}", mode="all") to wait for ${stillRunning.length} remaining worker(s).`;
+    } else if (hasWorktreeChanges && (counts.failed > 0 || counts.cancelled > 0)) {
+      recommendedNextAction = `Review failed/cancelled workers before integrating: call codex_integrate(batch_id="${batchId}", action="cleanup") to discard, or resolve failures first.`;
     } else if (hasWorktreeChanges) {
       recommendedNextAction = `Call codex_integrate(batch_id="${batchId}", action="apply_and_cleanup") to verify conflicts, apply patches, and clean up worktrees.`;
+    } else if (hasAnyWorktree) {
+      recommendedNextAction = `Call codex_integrate(batch_id="${batchId}", action="cleanup") to clean up unused worktrees/branches.`;
     }
 
     const compactOutput = params.compact_output !== false;
@@ -1587,6 +1787,7 @@ export class JobManager {
     three_way = false,
     allow_out_of_scope = false,
     rollback_on_error = true,
+    include_failed = false,
   } = {}) {
     let targetIds = [];
     if (Array.isArray(job_ids) && job_ids.length > 0) {
@@ -1609,6 +1810,9 @@ export class JobManager {
         throw new Error(`Job ${id} is still ${status}; wait or cancel before integrating.`);
       }
       if (meta.workspace_mode === 'worktree') {
+        if (!meta.worktree_path && !meta.branch_name) {
+          continue;
+        }
         let hostFacts = mem?.host_facts || null;
         if (!hostFacts && meta.artifacts?.handback_json && fs.existsSync(meta.artifacts.handback_json)) {
           try {
@@ -1619,6 +1823,7 @@ export class JobManager {
         }
         resolvedJobs.push({
           job_id: id,
+          status,
           worker_name: mem?.worker_name || meta.worker_name || null,
           repo_root: meta.repo_root || meta.base_cwd,
           worktree_path: meta.worktree_path,
@@ -1661,6 +1866,19 @@ export class JobManager {
         cleaned_jobs: cleanedJobs,
         cleanup_errors: cleanupErrors,
       };
+    }
+
+    if (!include_failed) {
+      const nonCompleted = resolvedJobs.filter((j) => j.status !== 'completed');
+      if (nonCompleted.length > 0) {
+        return {
+          ok: false,
+          batch_id,
+          action,
+          failed_jobs: nonCompleted.map((j) => ({ job_id: j.job_id, worker_name: j.worker_name, status: j.status })),
+          error: `Refusing to integrate non-completed worktree job(s): ${nonCompleted.map((j) => `${j.job_id} (${j.status})`).join(', ')}. Pass include_failed=true to override or action="cleanup" to discard.`,
+        };
+      }
     }
 
     const conflictReport = checkBatchPatchConflicts(resolvedJobs);
@@ -2052,24 +2270,55 @@ export class JobManager {
     throw new Error(`Unsupported trace action: ${action}`);
   }
 
-  openInspector({ job_id = null, thread_id = null } = {}) {
-    const threads = this.traceStore.listThreadSummaries(this.jobs, { limit: 40 });
-    const batches = this.traceStore.listBatchSummaries(this.jobs, { limit: 30 });
+  openInspector(
+    { job_id = null, thread_id = null, batch_id = null, scope = 'auto', host_conversation_id = null } = {},
+    callMeta = null,
+  ) {
+    const activeConv = this.hostTracker.getActiveConversation({
+      callMeta,
+      explicitConversationId: host_conversation_id,
+    });
+    const effectiveScope =
+      scope === 'all' ? 'all' : scope === 'current' ? 'current' : activeConv?.conversation_id ? 'current' : 'all';
+    const filterConvId =
+      effectiveScope === 'current' ? activeConv?.conversation_id || null : host_conversation_id || null;
+
+    const threads = this.traceStore.listThreadSummaries(this.jobs, {
+      limit: 60,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
+    });
+    const batches = this.traceStore.listBatchSummaries(this.jobs, {
+      limit: 30,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
+    });
     const conversation = this.traceStore.getConversationView({
       job_id,
       thread_id,
       view_mode: 'thread',
       activeJobsMap: this.jobs,
       maxItemChars: 8000,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
     });
-    const activeCount = this._activeCount();
-    const queuedCount = this._queuedCount();
+    const activeCount = this._countScopedStatus('running', { scope: effectiveScope, hostConversationId: filterConvId });
+    const queuedCount = this._countScopedStatus('queued', { scope: effectiveScope, hostConversationId: filterConvId });
+    const globalActiveCount = this._activeCount();
+    const globalQueuedCount = this._queuedCount();
+    const conversations = this.traceStore.listHostConversations(this.jobs, (id) => this.hostTracker.getTitle(id));
+
     const summary = {
       opened: true,
+      scope: effectiveScope,
+      active_conversation: activeConv,
       active_count: activeCount,
       queued_count: queuedCount,
+      global_active_count: globalActiveCount,
+      global_queued_count: globalQueuedCount,
       selected_job_id: conversation.job_id || null,
       selected_thread_id: conversation.thread_id || null,
+      selected_batch_id: batch_id || null,
       total_threads: threads.length,
       total_batches: batches.length,
     };
@@ -2078,26 +2327,55 @@ export class JobManager {
       content: [{ type: 'text', text: JSON.stringify(summary) }],
       structuredContent: {
         server_rev: this._uiRev,
+        scope: effectiveScope,
+        active_conversation: activeConv,
         active_count: activeCount,
         queued_count: queuedCount,
+        global_active_count: globalActiveCount,
+        global_queued_count: globalQueuedCount,
         selected_job_id: conversation.job_id || null,
         selected_thread_id: conversation.thread_id || null,
+        selected_batch_id: batch_id || null,
         threads,
         batches,
+        conversations,
         conversation,
       },
     };
   }
 
-  uiListThreads({ limit = 60 } = {}) {
-    const threads = this.traceStore.listThreadSummaries(this.jobs, { limit });
-    const batches = this.traceStore.listBatchSummaries(this.jobs, { limit: 30 });
+  uiListThreads({ limit = 60, scope = 'all', host_conversation_id = null } = {}, callMeta = null) {
+    const activeConv = this.hostTracker.getActiveConversation({
+      callMeta,
+      explicitConversationId: host_conversation_id,
+    });
+    const effectiveScope = scope === 'current' ? 'current' : 'all';
+    const filterConvId =
+      effectiveScope === 'current' ? activeConv?.conversation_id || null : host_conversation_id || null;
+
+    const threads = this.traceStore.listThreadSummaries(this.jobs, {
+      limit,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
+    });
+    const batches = this.traceStore.listBatchSummaries(this.jobs, {
+      limit: 30,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
+    });
+    const conversations = this.traceStore.listHostConversations(this.jobs, (id) => this.hostTracker.getTitle(id));
+
     const payload = {
       server_rev: this._uiRev,
-      active_count: this._activeCount(),
-      queued_count: this._queuedCount(),
+      scope: effectiveScope,
+      active_conversation: activeConv,
+      active_count: this._countScopedStatus('running', { scope: effectiveScope, hostConversationId: filterConvId }),
+      queued_count: this._countScopedStatus('queued', { scope: effectiveScope, hostConversationId: filterConvId }),
+      global_active_count: this._activeCount(),
+      global_queued_count: this._queuedCount(),
       threads,
       batches,
+      conversations,
     };
     return {
       __mcpToolResult: true,
@@ -2106,16 +2384,34 @@ export class JobManager {
     };
   }
 
-  async uiPollStream({
-    job_id = null,
-    thread_id = null,
-    view_mode = 'thread',
-    since_rev = 0,
-    wait_ms = 2500,
-    include_threads = true,
-  } = {}) {
+  async uiPollStream(
+    {
+      job_id = null,
+      thread_id = null,
+      batch_id = null,
+      view_mode = 'thread',
+      scope = 'all',
+      host_conversation_id = null,
+      current_conversation_id = null,
+      since_rev = 0,
+      wait_ms = 2500,
+      include_threads = true,
+    } = {},
+    callMeta = null,
+  ) {
+    const effectiveScope = scope === 'current' ? 'current' : 'all';
+    const resolveActive = () =>
+      this.hostTracker.getActiveConversation({
+        callMeta,
+        explicitConversationId: effectiveScope === 'current' ? host_conversation_id : null,
+      });
+    const hasConvSwitched = (activeConv) =>
+      effectiveScope === 'current' &&
+      (activeConv?.conversation_id || null) !== (current_conversation_id || null);
+
+    let activeConv = resolveActive();
     const clampedWaitMs = Math.min(5000, Math.max(0, Number(wait_ms) || 0));
-    if (since_rev > 0 && since_rev === this._uiRev && clampedWaitMs > 0) {
+    if (since_rev > 0 && since_rev === this._uiRev && !hasConvSwitched(activeConv) && clampedWaitMs > 0) {
       let waiterResolve = null;
       let timer = null;
       try {
@@ -2129,14 +2425,22 @@ export class JobManager {
         if (timer) clearTimeout(timer);
         if (waiterResolve) this._uiWaiters.delete(waiterResolve);
       }
+      activeConv = resolveActive();
     }
 
-    if (since_rev > 0 && since_rev === this._uiRev) {
+    const filterConvId =
+      effectiveScope === 'current' ? activeConv?.conversation_id || null : host_conversation_id || null;
+
+    if (since_rev > 0 && since_rev === this._uiRev && !hasConvSwitched(activeConv)) {
       const unchanged = {
         server_rev: this._uiRev,
         changed: false,
-        active_count: this._activeCount(),
-        queued_count: this._queuedCount(),
+        scope: effectiveScope,
+        active_conversation: activeConv,
+        active_count: this._countScopedStatus('running', { scope: effectiveScope, hostConversationId: filterConvId }),
+        queued_count: this._countScopedStatus('queued', { scope: effectiveScope, hostConversationId: filterConvId }),
+        global_active_count: this._activeCount(),
+        global_queued_count: this._queuedCount(),
       };
       return {
         __mcpToolResult: true,
@@ -2145,22 +2449,44 @@ export class JobManager {
       };
     }
 
-    const threads = include_threads ? this.traceStore.listThreadSummaries(this.jobs, { limit: 60 }) : undefined;
-    const batches = include_threads ? this.traceStore.listBatchSummaries(this.jobs, { limit: 30 }) : undefined;
+    const threads = include_threads
+      ? this.traceStore.listThreadSummaries(this.jobs, {
+          limit: 60,
+          scope: effectiveScope,
+          hostConversationId: filterConvId,
+        })
+      : undefined;
+    const batches = include_threads
+      ? this.traceStore.listBatchSummaries(this.jobs, {
+          limit: 30,
+          scope: effectiveScope,
+          hostConversationId: filterConvId,
+        })
+      : undefined;
+    const conversations = include_threads
+      ? this.traceStore.listHostConversations(this.jobs, (id) => this.hostTracker.getTitle(id))
+      : undefined;
     const conversation = this.traceStore.getConversationView({
       job_id,
       thread_id,
       view_mode,
       activeJobsMap: this.jobs,
       maxItemChars: 16000,
+      scope: effectiveScope,
+      hostConversationId: filterConvId,
     });
     const payload = {
       server_rev: this._uiRev,
       changed: true,
-      active_count: this._activeCount(),
-      queued_count: this._queuedCount(),
+      scope: effectiveScope,
+      active_conversation: activeConv,
+      active_count: this._countScopedStatus('running', { scope: effectiveScope, hostConversationId: filterConvId }),
+      queued_count: this._countScopedStatus('queued', { scope: effectiveScope, hostConversationId: filterConvId }),
+      global_active_count: this._activeCount(),
+      global_queued_count: this._queuedCount(),
       ...(threads !== undefined ? { threads } : {}),
       ...(batches !== undefined ? { batches } : {}),
+      ...(conversations !== undefined ? { conversations } : {}),
       conversation,
     };
     return {

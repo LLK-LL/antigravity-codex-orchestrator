@@ -157,7 +157,7 @@ describe('MCP stdio E2E with codex_batch & codex_integrate', () => {
 
     try {
       const initRes = await rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {} });
-      assert.equal(initRes.serverInfo.version, '0.4.0');
+      assert.equal(initRes.serverInfo.version, '0.5.0');
 
       const listRes = await rpc(2, 'tools/list', {});
       assert.equal(listRes.tools.length, 15);

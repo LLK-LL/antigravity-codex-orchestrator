@@ -74,6 +74,18 @@ function hasConfigKey(extraConfig, key) {
   return extraConfig.some((entry) => typeof entry === 'string' && entry.trim().startsWith(prefix));
 }
 
+export function buildScopedReviewPrompt({ target = 'uncommitted', baseBranch = null, commitSha = null, title = null, promptText = '' } = {}) {
+  const trimmed = typeof promptText === 'string' ? promptText.trim() : '';
+  if (!trimmed) return null;
+  if (target === 'base' && baseBranch) {
+    return `Review code changes against base branch \`${baseBranch}\` (e.g. \`git diff ${baseBranch}...HEAD\`).\n\nCustom review instructions:\n${trimmed}`;
+  }
+  if (target === 'commit' && commitSha) {
+    return `Review code changes introduced by commit \`${commitSha}\`${title ? ` (${title})` : ''} (e.g. \`git show ${commitSha}\`).\n\nCustom review instructions:\n${trimmed}`;
+  }
+  return `Review all uncommitted changes (staged, unstaged, and untracked files) in this repository.\n\nCustom review instructions:\n${trimmed}`;
+}
+
 export class ExecBackend extends CodexBackend {
   constructor(config = {}) {
     super();
@@ -183,11 +195,8 @@ export class ExecBackend extends CodexBackend {
     };
   }
 
-  _buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent = 'off', extraConfig }) {
+  _buildCommonConfigArgs({ model, provider, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent = 'off', extraConfig }) {
     const args = [];
-    if (profile) {
-      args.push('-p', profile);
-    }
     if (model) {
       args.push('-m', model);
     }
@@ -280,6 +289,7 @@ export class ExecBackend extends CodexBackend {
     } = spec;
 
     const args = [
+      ...(profile ? ['-p', profile] : []),
       '-C', cwd,
       'exec',
       '--json',
@@ -297,7 +307,7 @@ export class ExecBackend extends CodexBackend {
     if (skipGitRepoCheck) {
       args.push('--skip-git-repo-check');
     }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
+    args.push(...this._buildCommonConfigArgs({ model, provider, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push('-');
 
     return this._spawnCodex({
@@ -335,6 +345,7 @@ export class ExecBackend extends CodexBackend {
     } = spec;
 
     const args = [
+      ...(profile ? ['-p', profile] : []),
       '-C', cwd,
       'exec', 'resume',
       '--json',
@@ -345,7 +356,7 @@ export class ExecBackend extends CodexBackend {
       args.push('--skip-git-repo-check');
     }
     this._appendSandboxArgs(args, { sandbox, approveForMe: false, extraConfig, supportsSandboxFlag: false });
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
+    args.push(...this._buildCommonConfigArgs({ model, provider, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push(threadId, '-');
 
     return this._spawnCodex({
@@ -383,6 +394,7 @@ export class ExecBackend extends CodexBackend {
     } = spec;
 
     const args = [
+      ...(profile ? ['-p', profile] : []),
       '-C', cwd,
       'exec', 'fork',
       '--json',
@@ -393,7 +405,7 @@ export class ExecBackend extends CodexBackend {
       args.push('--skip-git-repo-check');
     }
     this._appendSandboxArgs(args, { sandbox, approveForMe: false, extraConfig, supportsSandboxFlag: false });
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
+    args.push(...this._buildCommonConfigArgs({ model, provider, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
     args.push(threadId, '-');
 
     return this._spawnCodex({
@@ -431,18 +443,22 @@ export class ExecBackend extends CodexBackend {
       extraConfig,
     } = spec;
 
+    const scopedPrompt = buildScopedReviewPrompt({ target, baseBranch, commitSha, title, promptText });
     const args = [
+      ...(profile ? ['-p', profile] : []),
       '-C', cwd,
       'exec', 'review',
       '--json',
       '-o', lastMessagePath,
     ];
-    if (target === 'base' && baseBranch) {
-      args.push('--base', baseBranch);
-    } else if (target === 'commit' && commitSha) {
-      args.push('--commit', commitSha);
-    } else {
-      args.push('--uncommitted');
+    if (!scopedPrompt) {
+      if (target === 'base' && baseBranch) {
+        args.push('--base', baseBranch);
+      } else if (target === 'commit' && commitSha) {
+        args.push('--commit', commitSha);
+      } else {
+        args.push('--uncommitted');
+      }
     }
     if (title) {
       args.push('--title', title);
@@ -453,15 +469,15 @@ export class ExecBackend extends CodexBackend {
     if (!hasConfigKey(extraConfig, 'approval_policy')) {
       args.push('-c', 'approval_policy="never"');
     }
-    args.push(...this._buildCommonConfigArgs({ model, provider, profile, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
-    if (promptText && promptText.trim()) {
+    args.push(...this._buildCommonConfigArgs({ model, provider, reasoningEffort, reasoningSummary, showRawReasoning, internalMultiAgent, extraConfig }));
+    if (scopedPrompt) {
       args.push('-');
     }
 
     return this._spawnCodex({
       args,
       cwd,
-      promptText: promptText && promptText.trim() ? promptText : null,
+      promptText: scopedPrompt,
       lastMessagePath,
       leanMode,
       stateDir,

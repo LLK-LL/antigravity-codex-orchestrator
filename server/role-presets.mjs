@@ -4,6 +4,8 @@ export const ROLE_PRESETS = {
   explorer: {
     name: 'explorer',
     readOnly: true,
+    autoWorktree: false,
+    mutatesSource: false,
     defaultSandbox: 'read-only',
     forceInheritWorkspace: true,
     defaultEffortKey: 'explorerEffort',
@@ -15,6 +17,8 @@ export const ROLE_PRESETS = {
   auditor: {
     name: 'auditor',
     readOnly: true,
+    autoWorktree: false,
+    mutatesSource: false,
     defaultSandbox: 'read-only',
     forceInheritWorkspace: true,
     defaultEffortKey: null,
@@ -26,6 +30,8 @@ export const ROLE_PRESETS = {
   worker: {
     name: 'worker',
     readOnly: false,
+    autoWorktree: true,
+    mutatesSource: true,
     defaultSandbox: 'workspace-write',
     forceInheritWorkspace: false,
     defaultEffortKey: null,
@@ -37,6 +43,8 @@ export const ROLE_PRESETS = {
   reviewer: {
     name: 'reviewer',
     readOnly: true,
+    autoWorktree: false,
+    mutatesSource: false,
     defaultSandbox: 'read-only',
     forceInheritWorkspace: true,
     defaultEffortKey: null,
@@ -48,6 +56,8 @@ export const ROLE_PRESETS = {
   verifier: {
     name: 'verifier',
     readOnly: false,
+    autoWorktree: false,
+    mutatesSource: false,
     defaultSandbox: 'workspace-write',
     forceInheritWorkspace: false,
     defaultEffortKey: 'verifierEffort',
@@ -85,7 +95,7 @@ export function resolveRoleConfig(
     workspace_mode = 'inherit';
   } else if (params.workspace_mode) {
     workspace_mode = params.workspace_mode;
-  } else if (isParallelWriteBatch && isGitRepo) {
+  } else if (preset.autoWorktree !== false && isParallelWriteBatch && isGitRepo) {
     workspace_mode = 'worktree';
   } else {
     workspace_mode = 'inherit';

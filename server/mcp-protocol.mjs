@@ -228,7 +228,11 @@ export class McpServer {
           return;
         }
         try {
-          const result = await entry.handler(args);
+          const callMeta = {
+            meta: params?._meta && typeof params._meta === 'object' ? params._meta : null,
+            sessionId: typeof params?.sessionId === 'string' ? params.sessionId : null,
+          };
+          const result = await entry.handler(args, callMeta);
           if (result && typeof result === 'object' && result.__mcpToolResult === true) {
             const out = {
               content: Array.isArray(result.content)

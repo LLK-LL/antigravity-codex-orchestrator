@@ -130,6 +130,10 @@ export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEA
     baseCommit = null;
   }
 
+  if (baseCommit) {
+    await runGit(['config', '--local', `branch.${branchName}.codexBaseCommit`, baseCommit], repoRoot).catch(() => {});
+  }
+
   return {
     worktree_path: worktreePath,
     branch_name: branchName,
@@ -160,13 +164,22 @@ function buildUntrackedUnifiedDiff(relPath, absPath, maxFileBytes = MAX_UNTRACKE
     if (buf.includes(0)) {
       return `diff --git a/${relPath} b/${relPath}\nnew file mode 100644\nBinary file ${relPath} added\n`;
     }
+    if (buf.length === 0) {
+      return [
+        `diff --git a/${relPath} b/${relPath}`,
+        'new file mode 100644',
+        'index 0000000..e69de29',
+        '',
+      ].join('\n');
+    }
     content = buf.toString('utf8');
   } catch {
     return '';
   }
 
+  const hasTrailingNewline = content.endsWith('\n');
   const lines = content.split(/\r?\n/);
-  if (lines.length > 0 && lines[lines.length - 1] === '') {
+  if (hasTrailingNewline && lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
   const hunkCount = lines.length;
@@ -178,6 +191,7 @@ function buildUntrackedUnifiedDiff(relPath, absPath, maxFileBytes = MAX_UNTRACKE
     `+++ b/${relPath}`,
     `@@ -0,0 +1,${hunkCount} @@`,
     body,
+    ...(hasTrailingNewline ? [] : ['\\ No newline at end of file']),
     '',
   ].join('\n');
 }
@@ -214,8 +228,14 @@ function unescapeGitQuotedPath(quoted) {
 function parsePorcelainLine(line) {
   const code = line.slice(0, 2);
   let filePath = line.slice(3).trim();
+  let oldPath = null;
   if (filePath.includes(' -> ')) {
-    filePath = filePath.split(' -> ').pop().trim();
+    const parts = filePath.split(' -> ');
+    oldPath = parts[0].trim();
+    filePath = parts.pop().trim();
+    if (oldPath.startsWith('"') && oldPath.endsWith('"')) {
+      oldPath = unescapeGitQuotedPath(oldPath.slice(1, -1));
+    }
   }
   if (filePath.startsWith('"') && filePath.endsWith('"')) {
     filePath = unescapeGitQuotedPath(filePath.slice(1, -1));
@@ -224,7 +244,7 @@ function parsePorcelainLine(line) {
   if (code === '??' || code.includes('A')) action = 'created';
   else if (code.includes('D')) action = 'deleted';
   else if (code.includes('R')) action = 'renamed';
-  return { code, path: toPosix(filePath), action };
+  return { code, path: toPosix(filePath), ...(oldPath ? { oldPath: toPosix(oldPath) } : {}), action };
 }
 
 async function runChunkedGitDiff(subArgs, cwd, paths) {
@@ -241,6 +261,7 @@ async function runChunkedGitDiff(subArgs, cwd, paths) {
 
 export async function captureChanges({
   cwd,
+  baseCommit = null,
   baselineDirtyFiles = [],
   baselineDirtySnapshot = null,
   maxFileBytes = MAX_UNTRACKED_DIFF_FILE_BYTES,
@@ -259,7 +280,19 @@ export async function captureChanges({
     };
   }
 
-  const { stdout: statusOut } = await runReadOnlyGit(['status', '--porcelain=v1', '-uall'], cwd);
+  const repoRoot = repoInfo.repo_root;
+  let effectiveBaseCommit = baseCommit || null;
+  if (!effectiveBaseCommit && repoInfo.branch && repoInfo.branch.startsWith('codex-orch/')) {
+    try {
+      const { stdout } = await runReadOnlyGit(['config', '--local', '--get', `branch.${repoInfo.branch}.codexBaseCommit`], repoRoot);
+      const val = stdout.trim();
+      if (val) effectiveBaseCommit = val;
+    } catch {
+      // ignore missing config
+    }
+  }
+
+  const { stdout: statusOut } = await runReadOnlyGit(['status', '--porcelain=v1', '-uall'], repoRoot);
   const parsed = statusOut
     .split(/\r?\n/)
     .filter(Boolean)
@@ -271,11 +304,34 @@ export async function captureChanges({
     if (baselineDirtySnapshot) {
       const prev = baselineDirtySnapshot[item.path];
       if (!prev) return true;
-      const cur = statDirtyEntry(repoInfo.repo_root, item);
+      const cur = statDirtyEntry(repoRoot, item);
       return cur.code !== prev.code || cur.missing !== prev.missing || cur.size !== prev.size || cur.mtimeMs !== prev.mtimeMs;
     }
     return !baselineSet.has(item.path);
   });
+
+  const hasWorktreeCommits = Boolean(effectiveBaseCommit && repoInfo.head_commit && effectiveBaseCommit !== repoInfo.head_commit);
+  if (hasWorktreeCommits) {
+    try {
+      const { stdout: nameStatusOut } = await runReadOnlyGit(['diff', '--name-status', effectiveBaseCommit], repoRoot);
+      const existingPaths = new Set(changedItems.map((i) => i.path));
+      for (const line of nameStatusOut.split(/\r?\n/).filter(Boolean)) {
+        const cols = line.split('\t');
+        const st = cols[0] || 'M';
+        const p = toPosix(cols[cols.length - 1] || '');
+        if (!p || existingPaths.has(p)) continue;
+        existingPaths.add(p);
+        let action = 'modified';
+        if (st.startsWith('A')) action = 'created';
+        else if (st.startsWith('D')) action = 'deleted';
+        else if (st.startsWith('R')) action = 'renamed';
+        changedItems.push({ code: st, path: p, action });
+      }
+    } catch {
+      // ignore name-status errors
+    }
+  }
+
   const changedFiles = changedItems.map(({ path: p, action }) => ({ path: p, action }));
 
   if (changedFiles.length === 0) {
@@ -290,26 +346,69 @@ export async function captureChanges({
     };
   }
 
-  const changedTrackedPaths = changedItems.filter((item) => item.code !== '??').map((item) => item.path);
+  const changedTrackedPaths = [];
+  for (const item of changedItems) {
+    if (item.code === '??') continue;
+    changedTrackedPaths.push(item.path);
+    if (item.oldPath && item.oldPath !== item.path) {
+      changedTrackedPaths.push(item.oldPath);
+    }
+  }
   let diffStat = '';
   let patchText = '';
   let patchTruncated = false;
 
-  if (changedTrackedPaths.length > 0) {
+  if (hasWorktreeCommits) {
     try {
-      diffStat = hasBaseline
-        ? (await runChunkedGitDiff(['diff', '--stat'], cwd, changedTrackedPaths)).trim()
-        : (await runReadOnlyGit(['diff', '--stat'], cwd)).stdout.trim();
+      diffStat = (await runReadOnlyGit(['diff', '--stat', effectiveBaseCommit], repoRoot)).stdout.trim();
     } catch {
       diffStat = '';
     }
-
     try {
-      patchText = hasBaseline
-        ? await runChunkedGitDiff(['diff'], cwd, changedTrackedPaths)
-        : (await runReadOnlyGit(['diff'], cwd)).stdout;
+      patchText = (await runReadOnlyGit(['diff', effectiveBaseCommit], repoRoot)).stdout;
     } catch {
       patchText = '';
+    }
+  } else if (changedTrackedPaths.length > 0) {
+    if (repoInfo.head_commit) {
+      try {
+        diffStat = hasBaseline
+          ? (await runChunkedGitDiff(['diff', '--stat', 'HEAD'], repoRoot, changedTrackedPaths)).trim()
+          : (await runReadOnlyGit(['diff', '--stat', 'HEAD'], repoRoot)).stdout.trim();
+      } catch {
+        diffStat = '';
+      }
+
+      try {
+        patchText = hasBaseline
+          ? await runChunkedGitDiff(['diff', 'HEAD'], repoRoot, changedTrackedPaths)
+          : (await runReadOnlyGit(['diff', 'HEAD'], repoRoot)).stdout;
+      } catch {
+        patchText = '';
+      }
+    } else {
+      try {
+        const cachedStat = hasBaseline
+          ? (await runChunkedGitDiff(['diff', '--cached', '--stat'], repoRoot, changedTrackedPaths)).trim()
+          : (await runReadOnlyGit(['diff', '--cached', '--stat'], repoRoot)).stdout.trim();
+        const workStat = hasBaseline
+          ? (await runChunkedGitDiff(['diff', '--stat'], repoRoot, changedTrackedPaths)).trim()
+          : (await runReadOnlyGit(['diff', '--stat'], repoRoot)).stdout.trim();
+        diffStat = [cachedStat, workStat].filter(Boolean).join('\n');
+      } catch {
+        diffStat = '';
+      }
+      try {
+        const cachedPatch = hasBaseline
+          ? await runChunkedGitDiff(['diff', '--cached'], repoRoot, changedTrackedPaths)
+          : (await runReadOnlyGit(['diff', '--cached'], repoRoot)).stdout;
+        const workPatch = hasBaseline
+          ? await runChunkedGitDiff(['diff'], repoRoot, changedTrackedPaths)
+          : (await runReadOnlyGit(['diff'], repoRoot)).stdout;
+        patchText = [cachedPatch, workPatch].filter(Boolean).join('');
+      } catch {
+        patchText = '';
+      }
     }
   }
 
@@ -330,7 +429,7 @@ export async function captureChanges({
     let inlinedCount = 0;
 
     for (const item of untracked) {
-      const abs = path.join(cwd, item.path);
+      const abs = path.join(repoRoot, item.path);
       let isFile = false;
       try {
         isFile = fs.existsSync(abs) && fs.statSync(abs).isFile();
@@ -470,26 +569,70 @@ function isUnrestrictedPattern(pattern) {
   return !p || p === '.' || p === '*' || p === '**' || p === '**/*';
 }
 
-function stripPatternWildcardSuffix(pattern) {
+function segmentsCanIntersect(segA, segB) {
+  const a = process.platform === 'win32' ? segA.toLowerCase() : segA;
+  const b = process.platform === 'win32' ? segB.toLowerCase() : segB;
+  const memo = new Map();
+  const dp = (i, j) => {
+    if (i === a.length && j === b.length) return true;
+    const key = `${i}:${j}`;
+    if (memo.has(key)) return memo.get(key);
+    let res = false;
+    if (i < a.length && a[i] === '*') {
+      res = dp(i + 1, j) || (j < b.length && dp(i, j + 1));
+    } else if (j < b.length && b[j] === '*') {
+      res = dp(i, j + 1) || (i < a.length && dp(i + 1, j));
+    } else if (i < a.length && j < b.length) {
+      if (a[i] === '?' || b[j] === '?' || a[i] === b[j]) {
+        res = dp(i + 1, j + 1);
+      }
+    }
+    memo.set(key, res);
+    return res;
+  };
+  return dp(0, 0);
+}
+
+function pathSegmentsCanIntersect(partsA, partsB) {
+  const memo = new Map();
+  const dp = (i, j) => {
+    if (i === partsA.length && j === partsB.length) return true;
+    const key = `${i}:${j}`;
+    if (memo.has(key)) return memo.get(key);
+    let res = false;
+    if (i < partsA.length && partsA[i] === '**') {
+      res = dp(i + 1, j) || (j < partsB.length && dp(i, j + 1));
+    } else if (j < partsB.length && partsB[j] === '**') {
+      res = dp(i, j + 1) || (i < partsA.length && dp(i + 1, j));
+    } else if (i < partsA.length && j < partsB.length) {
+      if (segmentsCanIntersect(partsA[i], partsB[j])) {
+        res = dp(i + 1, j + 1);
+      }
+    }
+    memo.set(key, res);
+    return res;
+  };
+  return dp(0, 0);
+}
+
+function expandPatternSegments(pattern) {
   const norm = toPosix(pattern).replace(/\/+$/, '');
-  const idx = norm.search(/[*?]/);
-  if (idx === -1) return norm;
-  return norm.slice(0, idx).replace(/\/+$/, '');
+  const parts = norm ? norm.split('/').filter(Boolean) : [];
+  if (!norm.includes('*') && !norm.includes('?')) {
+    return [parts, [...parts, '**']];
+  }
+  return [parts];
 }
 
 function patternsOverlap(p1, p2) {
   if (isUnrestrictedPattern(p1) || isUnrestrictedPattern(p2)) return true;
-  const n1 = toPosix(p1).replace(/\/+$/, '');
-  const n2 = toPosix(p2).replace(/\/+$/, '');
-  const fold = (s) => (process.platform === 'win32' ? s.toLowerCase() : s);
-  if (fold(n1) === fold(n2)) return true;
-
-  const s1 = stripPatternWildcardSuffix(n1);
-  const s2 = stripPatternWildcardSuffix(n2);
-  if (s1 && globToRegex(n2).test(s1)) return true;
-  if (s2 && globToRegex(n1).test(s2)) return true;
-  if (globToRegex(n1).test(n2) || globToRegex(n2).test(n1)) return true;
-
+  const v1 = expandPatternSegments(p1);
+  const v2 = expandPatternSegments(p2);
+  for (const a of v1) {
+    for (const b of v2) {
+      if (pathSegmentsCanIntersect(a, b)) return true;
+    }
+  }
   return false;
 }
 

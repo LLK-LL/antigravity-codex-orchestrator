@@ -134,17 +134,24 @@ export class JobScheduler {
     }
     this.lastSpawnAtMs = Date.now();
 
+    let released = false;
+    const releaseSlot = () => {
+      if (released) return;
+      released = true;
+      this.activeTotal = Math.max(0, this.activeTotal - 1);
+      if (entry.isWrite) {
+        this.activeWrite = Math.max(0, this.activeWrite - 1);
+      }
+      this.scheduleDrain();
+    };
+
     Promise.resolve()
-      .then(() => entry.startCallback())
+      .then(() => entry.startCallback(releaseSlot))
       .catch(() => {
         // Job completion/error handling is managed inside startCallback
       })
       .finally(() => {
-        this.activeTotal = Math.max(0, this.activeTotal - 1);
-        if (entry.isWrite) {
-          this.activeWrite = Math.max(0, this.activeWrite - 1);
-        }
-        this.scheduleDrain();
+        releaseSlot();
       });
 
     if (this.queue.length > 0 && this.activeTotal < this.maxConcurrency) {

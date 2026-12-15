@@ -201,6 +201,8 @@ export function extractMinimalToml(rawToml = '', options = {}) {
       const key = parseTopLevelKey(line);
       if (key === 'sandbox') {
         sourceWindowsSandbox = parseTomlStringValue(line);
+      } else if (key === 'shell_path') {
+        // Codex CLI >= 0.177.x warns on deprecated/unrecognized windows.shell_path
       } else {
         windowsSectionLines.push(line);
       }

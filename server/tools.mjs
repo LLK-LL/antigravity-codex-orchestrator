@@ -41,10 +41,11 @@ export function registerCodexTools(server, jobManager) {
           allow_queue: { type: 'boolean', default: true, description: 'Queue FIFO when concurrency pool is full instead of failing immediately.' },
           extra_config: { type: 'array', items: { type: 'string' }, description: 'Extra -c key=value overrides.' },
           wait_seconds: { type: 'number', description: 'Seconds to wait before returning running/queued status (default 240; set 0 for async background dispatch).' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID (auto-populated for Trace UI scoping).' },
         },
       },
     },
-    (args) => jobManager.dispatchRun(args),
+    (args, callMeta) => jobManager.dispatchRun(args, callMeta),
   );
 
   server.registerTool(
@@ -104,10 +105,11 @@ export function registerCodexTools(server, jobManager) {
           auto_isolate_readonly: { type: 'boolean', default: true, description: 'Automatically add concurrent sibling write tasks owned_paths to each workers readonly_paths.' },
           overlap_policy: { type: 'string', enum: ['reject', 'serialize', 'allow'], default: 'reject', description: 'How to handle concurrent write tasks with overlapping owned_paths.' },
           compact_output: { type: 'boolean', default: true, description: 'Return compact worker digests to preserve Antigravity context.' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID (auto-populated for Trace UI scoping).' },
         },
       },
     },
-    (args) => jobManager.dispatchBatch(args),
+    (args, callMeta) => jobManager.dispatchBatch(args, callMeta),
   );
 
   server.registerTool(
@@ -124,6 +126,7 @@ export function registerCodexTools(server, jobManager) {
           three_way: { type: 'boolean', default: false },
           allow_out_of_scope: { type: 'boolean', default: false },
           rollback_on_error: { type: 'boolean', default: true },
+          include_failed: { type: 'boolean', default: false, description: 'Allow integrating patches from non-completed (failed/cancelled) worktree jobs.' },
         },
       },
     },
@@ -159,10 +162,11 @@ export function registerCodexTools(server, jobManager) {
           show_raw_reasoning: { type: 'boolean' },
           extra_config: { type: 'array', items: { type: 'string' } },
           wait_seconds: { type: 'number' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID (auto-populated for Trace UI scoping).' },
         },
       },
     },
-    (args) => jobManager.dispatchContinue(args),
+    (args, callMeta) => jobManager.dispatchContinue(args, callMeta),
   );
 
   server.registerTool(
@@ -229,10 +233,11 @@ export function registerCodexTools(server, jobManager) {
           show_raw_reasoning: { type: 'boolean' },
           extra_config: { type: 'array', items: { type: 'string' } },
           wait_seconds: { type: 'number' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID (auto-populated for Trace UI scoping).' },
         },
       },
     },
-    (args) => jobManager.dispatchFork(args),
+    (args, callMeta) => jobManager.dispatchFork(args, callMeta),
   );
 
   server.registerTool(
@@ -260,10 +265,11 @@ export function registerCodexTools(server, jobManager) {
           show_raw_reasoning: { type: 'boolean' },
           extra_config: { type: 'array', items: { type: 'string' } },
           wait_seconds: { type: 'number' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID (auto-populated for Trace UI scoping).' },
         },
       },
     },
-    (args) => jobManager.dispatchReview(args),
+    (args, callMeta) => jobManager.dispatchReview(args, callMeta),
   );
 
   server.registerTool(
@@ -334,6 +340,9 @@ export function registerCodexTools(server, jobManager) {
         properties: {
           job_id: { type: 'string', description: 'Optional job_id to focus initially.' },
           thread_id: { type: 'string', description: 'Optional thread_id to focus initially.' },
+          batch_id: { type: 'string', description: 'Optional batch_id to focus initially.' },
+          scope: { type: 'string', enum: ['auto', 'current', 'all'], default: 'auto', description: 'Conversation scope: current main chat vs all chats.' },
+          host_conversation_id: { type: 'string', description: 'Optional Antigravity main conversation ID.' },
         },
       },
       _meta: {
@@ -346,7 +355,7 @@ export function registerCodexTools(server, jobManager) {
         },
       },
     },
-    (args) => jobManager.openInspector(args),
+    (args, callMeta) => jobManager.openInspector(args, callMeta),
   );
 
   const APP_ONLY_META = { ui: { visibility: ['app'] } };
@@ -359,11 +368,13 @@ export function registerCodexTools(server, jobManager) {
         type: 'object',
         properties: {
           limit: { type: 'number', default: 60 },
+          scope: { type: 'string', enum: ['current', 'all'], default: 'all' },
+          host_conversation_id: { type: 'string' },
         },
       },
       _meta: APP_ONLY_META,
     },
-    (args) => jobManager.uiListThreads(args),
+    (args, callMeta) => jobManager.uiListThreads(args, callMeta),
   );
 
   server.registerTool(
@@ -375,7 +386,11 @@ export function registerCodexTools(server, jobManager) {
         properties: {
           job_id: { type: 'string' },
           thread_id: { type: 'string' },
+          batch_id: { type: 'string' },
           view_mode: { type: 'string', enum: ['thread', 'turn'], default: 'thread' },
+          scope: { type: 'string', enum: ['current', 'all'], default: 'all' },
+          host_conversation_id: { type: 'string' },
+          current_conversation_id: { type: 'string' },
           since_rev: { type: 'number', default: 0 },
           wait_ms: { type: 'number', default: 2500 },
           include_threads: { type: 'boolean', default: true },
@@ -383,7 +398,7 @@ export function registerCodexTools(server, jobManager) {
       },
       _meta: APP_ONLY_META,
     },
-    (args) => jobManager.uiPollStream(args),
+    (args, callMeta) => jobManager.uiPollStream(args, callMeta),
   );
 
   server.registerTool(

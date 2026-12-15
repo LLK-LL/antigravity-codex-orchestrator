@@ -100,7 +100,19 @@ export class TraceStore {
     return safeReadJson(path.join(this.batchesDir, `${batchId}.json`));
   }
 
-  listBatchSummaries(activeJobsMap = null, { limit = 30 } = {}) {
+  _matchesConversationScope(recConvId, { scope = 'all', hostConversationId = null } = {}) {
+    const cleanRec = recConvId || null;
+    if (scope === 'current') {
+      return Boolean(hostConversationId && cleanRec === hostConversationId);
+    }
+    if (scope === 'all' && hostConversationId) {
+      if (hostConversationId === '__legacy__') return !cleanRec;
+      return cleanRec === hostConversationId;
+    }
+    return true;
+  }
+
+  listBatchSummaries(activeJobsMap = null, { limit = 30, scope = 'all', hostConversationId = null } = {}) {
     if (!fs.existsSync(this.batchesDir)) return [];
     let files = [];
     try {
@@ -118,15 +130,60 @@ export class TraceStore {
     for (const file of files) {
       const meta = safeReadJson(path.join(this.batchesDir, file));
       if (!meta || !meta.batch_id) continue;
-      const workers = (Array.isArray(meta.workers) ? meta.workers : []).map((w) => {
+      const rawWorkers = Array.isArray(meta.workers) ? meta.workers : [];
+      let inferredConvId = meta.host_conversation_id || null;
+      if (!inferredConvId) {
+        for (const w of rawWorkers) {
+          const mem = activeJobsMap?.get?.(w.job_id);
+          const disk = indexByJob.get(w.job_id);
+          inferredConvId = mem?.host_conversation_id || disk?.host_conversation_id || null;
+          if (inferredConvId) break;
+        }
+      }
+      if (!this._matchesConversationScope(inferredConvId, { scope, hostConversationId })) {
+        continue;
+      }
+
+      const workers = rawWorkers.map((w, idx) => {
         const mem = activeJobsMap?.get?.(w.job_id);
         const disk = indexByJob.get(w.job_id);
         const status = mem?.status || disk?.status || w.status || 'unknown';
+        const workerIndex = Number.isInteger(w.worker_index)
+          ? w.worker_index
+          : Number.isInteger(mem?.worker_index)
+            ? mem.worker_index
+            : Number.isInteger(disk?.worker_index)
+              ? disk.worker_index
+              : idx;
         return {
           ...w,
+          worker_index: workerIndex,
           status,
           thread_id: mem?.thread_id || disk?.thread_id || w.thread_id || null,
+          goal: truncateText(mem?.runCtx?.meta?.goal || disk?.goal || w.goal || '', 200),
+          started_at: mem?.started_at || disk?.started_at || w.started_at || null,
+          ended_at: mem?.ended_at ?? disk?.ended_at ?? null,
           duration_ms: mem?.duration_ms ?? disk?.duration_ms ?? null,
+          command_count: mem?.runCtx?.liveStats?.command_count ?? disk?.command_count ?? 0,
+          file_change_count: mem?.runCtx?.liveStats?.file_change_count ?? disk?.file_change_count ?? 0,
+          error_count: mem?.runCtx?.liveStats?.error_count ?? disk?.error_count ?? 0,
+          out_of_scope_count: mem?.host_facts?.out_of_scope_edits?.length ?? disk?.out_of_scope_count ?? 0,
+          has_patch: mem ? Boolean(mem.host_facts?.diff_stat || disk?.has_patch) : Boolean(disk?.has_patch),
+          handback_status: mem?.handback?.status || disk?.handback_status || null,
+          handback_summary: truncateText(mem?.handback?.summary || disk?.handback_summary || '', 260),
+          usage: mem?.execution_audit?.usage || mem?.runCtx?.liveStats?.usage || disk?.usage || null,
+          pressure_level: mem?.context_metrics?.pressure_level || disk?.pressure_level || null,
+          live_progress:
+            status === 'running' && mem?.runCtx
+              ? {
+                  events_so_far: mem.runCtx.seqCounter,
+                  command_count: mem.runCtx.liveStats.command_count,
+                  file_change_count: mem.runCtx.liveStats.file_change_count,
+                  error_count: mem.runCtx.liveStats.error_count,
+                  latest_summary: mem.runCtx.liveStats.latest_summary,
+                  latest_snippet: mem.runCtx.liveStats.latest_snippet || '',
+                }
+              : null,
         };
       });
 
@@ -143,13 +200,15 @@ export class TraceStore {
       let status = 'completed';
       if (counts.running > 0 || counts.queued > 0) status = 'running';
       else if (counts.cancelled === counts.total && counts.total > 0) status = 'cancelled';
-      else if (counts.failed > 0 && counts.completed > 0) status = 'partial_failed';
-      else if (counts.failed > 0 || counts.skipped > 0) status = 'failed';
+      else if ((counts.failed > 0 || counts.cancelled > 0 || counts.skipped > 0) && counts.completed > 0) status = 'partial_failed';
+      else if (counts.failed > 0 || counts.skipped > 0 || counts.cancelled > 0) status = 'failed';
 
       batches.push({
         batch_id: meta.batch_id,
         title: meta.title || meta.batch_id,
         cwd: meta.cwd || null,
+        host_conversation_id: inferredConvId,
+        host_conversation_title: meta.host_conversation_title || null,
         created_at: meta.created_at || null,
         status,
         counts,
@@ -250,10 +309,13 @@ export class TraceStore {
       job_id: fullMeta.job_id,
       thread_id: fullMeta.thread_id || null,
       parent_job_id: fullMeta.parent_job_id || null,
+      host_conversation_id: fullMeta.host_conversation_id || null,
+      host_conversation_title: fullMeta.host_conversation_title || null,
       batch_id: fullMeta.batch_id || null,
       batch_title: fullMeta.batch_title || null,
       role: fullMeta.role || 'worker',
       worker_name: fullMeta.worker_name || null,
+      worker_index: Number.isInteger(fullMeta.worker_index) ? fullMeta.worker_index : null,
       depends_on: fullMeta.depends_on || [],
       turn_number: fullMeta.turn_number || 1,
       action: fullMeta.action || 'run',
@@ -280,6 +342,7 @@ export class TraceStore {
         file_change_count: 0,
         error_count: 0,
         latest_summary: 'Starting...',
+        latest_snippet: '',
         thread_id: fullMeta.thread_id || null,
         usage: null,
       },
@@ -316,12 +379,14 @@ export class TraceStore {
     if (kind === 'reasoning_summary') {
       entry.kind = 'reasoning';
       entry.summary_text = appendBounded(entry.summary_text, delta);
+      runCtx.liveStats.latest_snippet = truncateText(entry.summary_text, 220);
     } else if (kind === 'reasoning_raw') {
       entry.kind = 'reasoning';
       entry.raw_text = appendBounded(entry.raw_text, delta);
     } else if (kind === 'agent_message') {
       entry.kind = 'agent_message';
       entry.text = appendBounded(entry.text, delta);
+      runCtx.liveStats.latest_snippet = truncateText(entry.text, 220);
     } else if (kind === 'command_output') {
       entry.kind = 'command';
       entry.output = appendBounded(entry.output, delta, LIVE_BUFFER_MAX_CHARS, { keepTail: true });
@@ -382,6 +447,14 @@ export class TraceStore {
             job_id: runCtx.meta.job_id,
             thread_id: normalized.thread_id,
             parent_job_id: runCtx.meta.parent_job_id || null,
+            host_conversation_id: runCtx.meta.host_conversation_id || null,
+            host_conversation_title: runCtx.meta.host_conversation_title || null,
+            batch_id: runCtx.meta.batch_id || null,
+            batch_title: runCtx.meta.batch_title || null,
+            role: runCtx.meta.role || 'worker',
+            worker_name: runCtx.meta.worker_name || null,
+            worker_index: Number.isInteger(runCtx.meta.worker_index) ? runCtx.meta.worker_index : null,
+            depends_on: runCtx.meta.depends_on || [],
             turn_number: runCtx.meta.turn_number || 1,
             action: runCtx.meta.action || 'run',
             goal: truncateText(runCtx.meta.goal || '', 200),
@@ -413,6 +486,9 @@ export class TraceStore {
     if (normalized.summary) {
       runCtx.liveStats.latest_summary = normalized.summary;
     }
+    if ((normalized.category === 'reasoning' || normalized.category === 'agent_message') && normalized.text_excerpt) {
+      runCtx.liveStats.latest_snippet = truncateText(normalized.text_excerpt, 220);
+    }
 
     return normalized;
   }
@@ -432,6 +508,7 @@ export class TraceStore {
       renderMarkdownTableRow(['Job ID', meta.job_id]),
       renderMarkdownTableRow(['Thread ID', meta.thread_id || '(none)']),
       renderMarkdownTableRow(['Action / Turn', `${meta.action || 'run'} (turn ${meta.turn_number || 1})`]),
+      renderMarkdownTableRow(['Host Conversation', meta.host_conversation_id ? `${meta.host_conversation_id}${meta.host_conversation_title ? ` (${meta.host_conversation_title})` : ''}` : '(unscoped)']),
       renderMarkdownTableRow(['Parent Job ID', meta.parent_job_id || '(none)']),
       renderMarkdownTableRow(['Status', meta.status]),
       renderMarkdownTableRow(['Working Dir (`cwd`)', meta.cwd]),
@@ -569,10 +646,13 @@ export class TraceStore {
       job_id: finalMeta.job_id,
       thread_id: finalMeta.thread_id || null,
       parent_job_id: finalMeta.parent_job_id || null,
+      host_conversation_id: finalMeta.host_conversation_id || null,
+      host_conversation_title: finalMeta.host_conversation_title || null,
       batch_id: finalMeta.batch_id || null,
       batch_title: finalMeta.batch_title || null,
       role: finalMeta.role || 'worker',
       worker_name: finalMeta.worker_name || null,
+      worker_index: Number.isInteger(finalMeta.worker_index) ? finalMeta.worker_index : null,
       depends_on: finalMeta.depends_on || [],
       turn_number: finalMeta.turn_number || 1,
       action: finalMeta.action || 'run',
@@ -581,6 +661,7 @@ export class TraceStore {
       workspace_mode: finalMeta.workspace_mode,
       status: finalMeta.status,
       handback_status: handback?.status || null,
+      handback_summary: truncateText(handback?.summary || '', 260),
       started_at: finalMeta.started_at,
       ended_at: finalMeta.ended_at,
       duration_ms: finalMeta.duration_ms,
@@ -592,6 +673,9 @@ export class TraceStore {
       usage: finalMeta.usage || null,
       pressure_level: finalMeta.context_metrics?.pressure_level || null,
       command_count: runCtx.liveStats.command_count,
+      file_change_count: runCtx.liveStats.file_change_count,
+      error_count: runCtx.liveStats.error_count,
+      has_patch: Boolean(patchText && patchText.trim().length > 0),
       out_of_scope_count: hostFacts?.out_of_scope_edits?.length || 0,
       run_dir: runCtx.files.runDir,
       trace_md_path: runCtx.files.traceMdPath,
@@ -855,7 +939,7 @@ export class TraceStore {
     };
   }
 
-  listThreadSummaries(activeJobsMap = null, { limit = 60 } = {}) {
+  listThreadSummaries(activeJobsMap = null, { limit = 60, scope = 'all', hostConversationId = null } = {}) {
     const byJobId = new Map();
     for (const rec of this._readAllIndexRecords()) {
       if (rec?.job_id) {
@@ -871,10 +955,18 @@ export class TraceStore {
           job_id: job.job_id,
           thread_id: job.thread_id || job.runCtx?.liveStats?.thread_id || prev.thread_id || null,
           parent_job_id: job.parent_job_id ?? prev.parent_job_id ?? null,
+          host_conversation_id: job.host_conversation_id ?? prev.host_conversation_id ?? null,
+          host_conversation_title: job.host_conversation_title ?? prev.host_conversation_title ?? null,
           batch_id: job.batch_id ?? prev.batch_id ?? null,
           batch_title: job.batch_title ?? prev.batch_title ?? null,
           role: job.role || prev.role || 'worker',
           worker_name: job.worker_name ?? prev.worker_name ?? null,
+          worker_index: Number.isInteger(job.worker_index)
+            ? job.worker_index
+            : Number.isInteger(prev.worker_index)
+              ? prev.worker_index
+              : null,
+          depends_on: Array.isArray(job.depends_on) ? job.depends_on : prev.depends_on || [],
           turn_number: job.turn_number || prev.turn_number || 1,
           action: job.action || prev.action || 'run',
           goal: truncateText(job.runCtx?.meta?.goal || prev.goal || '', 200),
@@ -886,6 +978,13 @@ export class TraceStore {
           started_at: job.started_at || prev.started_at,
           ended_at: job.ended_at ?? prev.ended_at ?? null,
           duration_ms: job.duration_ms ?? prev.duration_ms ?? null,
+          command_count: job.runCtx?.liveStats?.command_count ?? prev.command_count ?? 0,
+          file_change_count: job.runCtx?.liveStats?.file_change_count ?? prev.file_change_count ?? 0,
+          error_count: job.runCtx?.liveStats?.error_count ?? prev.error_count ?? 0,
+          out_of_scope_count: job.host_facts?.out_of_scope_edits?.length ?? prev.out_of_scope_count ?? 0,
+          has_patch: job.host_facts ? Boolean(job.host_facts.diff_stat) : Boolean(prev.has_patch),
+          handback_status: job.handback?.status || prev.handback_status || null,
+          handback_summary: truncateText(job.handback?.summary || prev.handback_summary || '', 260),
           usage: job.execution_audit?.usage || job.runCtx?.liveStats?.usage || prev.usage || null,
           pressure_level: job.context_metrics?.pressure_level || prev.pressure_level || null,
           run_dir: job.runCtx?.files?.runDir || prev.run_dir,
@@ -897,6 +996,7 @@ export class TraceStore {
                   file_change_count: job.runCtx.liveStats.file_change_count,
                   error_count: job.runCtx.liveStats.error_count,
                   latest_summary: job.runCtx.liveStats.latest_summary,
+                  latest_snippet: job.runCtx.liveStats.latest_snippet || '',
                 }
               : null,
         });
@@ -905,6 +1005,9 @@ export class TraceStore {
 
     const groups = new Map();
     for (const rec of byJobId.values()) {
+      if (!this._matchesConversationScope(rec.host_conversation_id || null, { scope, hostConversationId })) {
+        continue;
+      }
       const key = rec.thread_id || rec.job_id;
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(rec);
@@ -929,10 +1032,18 @@ export class TraceStore {
         thread_id: latest.thread_id || first.thread_id || null,
         latest_job_id: latest.job_id,
         status: runningTurn ? 'running' : queuedTurn ? 'queued' : latest.status || 'unknown',
+        host_conversation_id: latest.host_conversation_id || first.host_conversation_id || null,
+        host_conversation_title: latest.host_conversation_title || first.host_conversation_title || null,
         batch_id: latest.batch_id || first.batch_id || null,
         batch_title: latest.batch_title || first.batch_title || null,
         role: latest.role || first.role || 'worker',
         worker_name: latest.worker_name || first.worker_name || null,
+        worker_index: Number.isInteger(latest.worker_index)
+          ? latest.worker_index
+          : Number.isInteger(first.worker_index)
+            ? first.worker_index
+            : null,
+        depends_on: Array.isArray(latest.depends_on) ? latest.depends_on : first.depends_on || [],
         turn_count: runs.length,
         goal: first.goal || latest.goal || '(untitled)',
         latest_goal: latest.goal || first.goal || '(untitled)',
@@ -944,6 +1055,13 @@ export class TraceStore {
         latest_started_at: latest.started_at || first.started_at || null,
         ended_at: runningTurn ? null : latest.ended_at || null,
         duration_ms: latest.duration_ms ?? null,
+        command_count: latest.command_count ?? 0,
+        file_change_count: latest.file_change_count ?? 0,
+        error_count: latest.error_count ?? 0,
+        out_of_scope_count: latest.out_of_scope_count ?? 0,
+        has_patch: Boolean(latest.has_patch),
+        handback_status: latest.handback_status || null,
+        handback_summary: latest.handback_summary || '',
         usage: latest.usage || null,
         pressure_level: latest.pressure_level || null,
         parent_job_id: first.parent_job_id || null,
@@ -970,6 +1088,52 @@ export class TraceStore {
     });
 
     return threads.slice(0, Math.max(1, limit));
+  }
+
+  listHostConversations(activeJobsMap = null, titleLookup = null) {
+    const threads = this.listThreadSummaries(activeJobsMap, { limit: 500, scope: 'all' });
+    const batches = this.listBatchSummaries(activeJobsMap, { limit: 200, scope: 'all' });
+    const byConv = new Map();
+
+    const ensureEntry = (rawId, storedTitle = '') => {
+      const cid = rawId || '__legacy__';
+      let entry = byConv.get(cid);
+      if (!entry) {
+        const lookedUp = cid === '__legacy__' ? 'Legacy / Unscoped' : (titleLookup?.(cid) || storedTitle || '');
+        entry = {
+          conversation_id: cid,
+          title: lookedUp,
+          thread_count: 0,
+          batch_count: 0,
+          running_count: 0,
+          latest_started_at: '',
+        };
+        byConv.set(cid, entry);
+      } else if (!entry.title && storedTitle && cid !== '__legacy__') {
+        entry.title = storedTitle;
+      }
+      return entry;
+    };
+
+    for (const t of threads) {
+      const entry = ensureEntry(t.host_conversation_id, t.host_conversation_title || '');
+      entry.thread_count += 1;
+      if (t.status === 'running' || t.status === 'queued') entry.running_count += 1;
+      if ((t.latest_started_at || '') > entry.latest_started_at) {
+        entry.latest_started_at = t.latest_started_at || '';
+      }
+    }
+    for (const b of batches) {
+      const entry = ensureEntry(b.host_conversation_id, b.host_conversation_title || '');
+      entry.batch_count += 1;
+    }
+
+    return Array.from(byConv.values()).sort((a, b) => {
+      if (a.conversation_id === '__legacy__' && b.conversation_id !== '__legacy__') return 1;
+      if (b.conversation_id === '__legacy__' && a.conversation_id !== '__legacy__') return -1;
+      if (b.running_count !== a.running_count) return b.running_count - a.running_count;
+      return (b.latest_started_at || '').localeCompare(a.latest_started_at || '');
+    });
   }
 
   _buildTurnConversation(meta, { memJob = null, maxItemChars = 16000 } = {}) {
@@ -1347,10 +1511,14 @@ export class TraceStore {
       job_id: meta.job_id,
       thread_id: memJob?.thread_id || meta.thread_id || null,
       parent_job_id: meta.parent_job_id || null,
+      host_conversation_id: meta.host_conversation_id || null,
+      host_conversation_title: meta.host_conversation_title || null,
       batch_id: meta.batch_id || null,
       batch_title: meta.batch_title || null,
       role: meta.role || 'worker',
       worker_name: meta.worker_name || null,
+      worker_index: Number.isInteger(meta.worker_index) ? meta.worker_index : null,
+      depends_on: Array.isArray(meta.depends_on) ? meta.depends_on : [],
       turn_number: meta.turn_number || 1,
       action: meta.action || 'run',
       status: activeStatus,
@@ -1382,7 +1550,15 @@ export class TraceStore {
     };
   }
 
-  getConversationView({ job_id = null, thread_id = null, view_mode = 'thread', activeJobsMap = null, maxItemChars = 16000 } = {}) {
+  getConversationView({
+    job_id = null,
+    thread_id = null,
+    view_mode = 'thread',
+    activeJobsMap = null,
+    maxItemChars = 16000,
+    scope = 'all',
+    hostConversationId = null,
+  } = {}) {
     let resolvedThreadId = thread_id || null;
     let resolvedJobId = job_id || null;
     const targetRuns = [];
@@ -1393,7 +1569,48 @@ export class TraceStore {
       return this.getRunMeta(jid);
     };
 
-    if (resolvedJobId) {
+    const scopedSummaries = this.listThreadSummaries(activeJobsMap, {
+      limit: 200,
+      scope,
+      hostConversationId,
+    });
+    const isScoped = scope === 'current' || Boolean(hostConversationId);
+
+    if (isScoped) {
+      if (scopedSummaries.length === 0) {
+        return {
+          empty: true,
+          thread_id: null,
+          job_id: null,
+          view_mode,
+          turns: [],
+        };
+      }
+      let matched = null;
+      if (resolvedJobId) {
+        matched = scopedSummaries.find((t) => t.latest_job_id === resolvedJobId || t.turns.some((u) => u.job_id === resolvedJobId));
+      }
+      if (!matched && resolvedThreadId) {
+        matched = scopedSummaries.find((t) => t.thread_id === resolvedThreadId);
+      }
+      if (!matched) {
+        matched = scopedSummaries[0];
+        resolvedJobId = matched.latest_job_id;
+        resolvedThreadId = matched.thread_id || null;
+      }
+
+      if (view_mode === 'turn' && resolvedJobId && matched.turns.some((u) => u.job_id === resolvedJobId)) {
+        const m = getMemOrDiskMeta(resolvedJobId);
+        if (m) targetRuns.push(m);
+      } else {
+        for (const t of matched.turns) {
+          const m = getMemOrDiskMeta(t.job_id);
+          if (m) targetRuns.push(m);
+        }
+        resolvedJobId = resolvedJobId || matched.latest_job_id;
+        resolvedThreadId = matched.thread_id || null;
+      }
+    } else if (resolvedJobId) {
       const meta = getMemOrDiskMeta(resolvedJobId);
       if (!meta) {
         throw new Error(`Unknown job_id: ${resolvedJobId}`);
@@ -1402,8 +1619,7 @@ export class TraceStore {
         resolvedThreadId = meta.thread_id;
       }
       if (view_mode === 'thread' && resolvedThreadId) {
-        const summaries = this.listThreadSummaries(activeJobsMap, { limit: 200 });
-        const threadRec = summaries.find((t) => t.thread_id === resolvedThreadId);
+        const threadRec = scopedSummaries.find((t) => t.thread_id === resolvedThreadId);
         if (threadRec && threadRec.turns.length > 0) {
           for (const t of threadRec.turns) {
             const m = getMemOrDiskMeta(t.job_id);
@@ -1416,8 +1632,7 @@ export class TraceStore {
         targetRuns.push(meta);
       }
     } else if (resolvedThreadId) {
-      const summaries = this.listThreadSummaries(activeJobsMap, { limit: 200 });
-      const threadRec = summaries.find((t) => t.thread_id === resolvedThreadId);
+      const threadRec = scopedSummaries.find((t) => t.thread_id === resolvedThreadId);
       if (threadRec && threadRec.turns.length > 0) {
         for (const t of threadRec.turns) {
           const m = getMemOrDiskMeta(t.job_id);
@@ -1429,8 +1644,7 @@ export class TraceStore {
       }
       resolvedJobId = targetRuns[targetRuns.length - 1].job_id;
     } else {
-      const summaries = this.listThreadSummaries(activeJobsMap, { limit: 1 });
-      if (summaries.length === 0) {
+      if (scopedSummaries.length === 0) {
         return {
           empty: true,
           thread_id: null,
@@ -1439,7 +1653,7 @@ export class TraceStore {
           turns: [],
         };
       }
-      const top = summaries[0];
+      const top = scopedSummaries[0];
       resolvedThreadId = top.thread_id || null;
       resolvedJobId = top.latest_job_id;
       for (const t of top.turns) {

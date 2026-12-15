@@ -55,14 +55,34 @@
   button, input, select { font-family: inherit; font-size: inherit; color: inherit; }
   .app-shell { display: flex; flex-direction: column; height: 100vh; width: 100%; }
   .topbar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-    padding: 8px 12px; background: var(--bg-secondary);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding: 6px 10px; background: var(--bg-secondary);
     border-bottom: 1px solid var(--border-primary); flex-shrink: 0;
   }
   .brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 13px; }
+  .scope-seg {
+    display: inline-flex; border: 1px solid var(--border-primary); border-radius: 6px;
+    overflow: hidden; background: var(--bg-primary);
+  }
+  .scope-seg button {
+    border: none; background: transparent; padding: 2px 8px; font-size: 11px; font-weight: 500;
+    cursor: pointer; color: var(--text-secondary); white-space: nowrap;
+  }
+  .scope-seg button.active {
+    background: var(--bg-info); color: var(--text-info); font-weight: 600;
+  }
+  .conv-pill {
+    max-width: 145px; min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500;
+    background: var(--bg-tertiary); color: var(--text-secondary); border: 1px solid var(--border-primary);
+  }
+  .conv-select {
+    max-width: 210px; padding: 2px 6px; border-radius: 6px;
+    border: 1px solid var(--border-primary); background: var(--bg-primary); font-size: 11px;
+  }
   .badge {
     display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600;
     background: var(--bg-tertiary); color: var(--text-secondary); border: 1px solid var(--border-primary);
     white-space: nowrap;
   }
@@ -77,17 +97,7 @@
   .badge.role-worker { background: rgba(59,130,246,0.14); color: #2563eb; border-color: transparent; }
   .badge.role-reviewer { background: rgba(245,158,11,0.14); color: #b45309; border-color: transparent; }
   .badge.role-verifier { background: rgba(16,185,129,0.14); color: #059669; border-color: transparent; }
-  .batch-group {
-    border: 1px solid var(--border-primary); border-radius: 8px; background: var(--bg-primary);
-    overflow: hidden; margin-bottom: 4px;
-  }
-  .batch-head {
-    display: flex; align-items: center; gap: 6px; padding: 6px 8px;
-    background: var(--bg-tertiary); cursor: pointer; font-size: 11.5px; font-weight: 600;
-  }
-  .batch-body { padding: 4px; display: flex; flex-direction: column; gap: 3px; }
-  .batch-body.collapsed { display: none; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex-shrink: 0; }
   .dot.pulse { animation: pulse 1.3s ease-in-out infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.35; transform: scale(0.8); } }
   .spacer { flex: 1; }
@@ -95,7 +105,7 @@
     display: inline-flex; align-items: center; gap: 4px;
     padding: 4px 9px; border-radius: 6px; border: 1px solid var(--border-primary);
     background: var(--bg-primary); color: var(--text-primary); cursor: pointer;
-    font-size: 12px; font-weight: 500; transition: background 0.12s;
+    font-size: 12px; font-weight: 500; transition: background 0.12s; white-space: nowrap;
   }
   .btn:hover:not(:disabled) { background: var(--bg-tertiary); }
   .btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -103,13 +113,10 @@
   .btn.danger { background: var(--bg-danger); color: var(--text-danger); border-color: var(--border-primary); }
   .btn.active { background: var(--bg-info); color: var(--text-info); border-color: var(--ring-primary); }
   .btn.xs { padding: 2px 6px; font-size: 11px; }
-  .narrow-select {
-    display: none; max-width: 220px; padding: 4px 8px; border-radius: 6px;
-    border: 1px solid var(--border-primary); background: var(--bg-primary); font-size: 12px;
-  }
+
   .filterbar {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding: 6px 12px; background: var(--bg-primary);
+    padding: 5px 10px; background: var(--bg-primary);
     border-bottom: 1px solid var(--border-secondary); flex-shrink: 0;
   }
   .chip {
@@ -118,40 +125,129 @@
   }
   .chip.active { background: var(--bg-info); color: var(--text-info); border-color: var(--ring-primary); font-weight: 600; }
   .search-input {
-    flex: 1; min-width: 120px; max-width: 240px; padding: 3px 8px;
+    flex: 1; min-width: 110px; max-width: 240px; padding: 3px 8px;
     border-radius: 6px; border: 1px solid var(--border-primary); background: var(--bg-secondary);
     font-size: 12px; outline: none;
   }
   .search-input:focus { border-color: var(--ring-primary); }
 
-  .workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+  .workspace { display: flex; flex: 1; min-height: 0; overflow: hidden; position: relative; }
   .sidebar {
-    width: 270px; flex-shrink: 0; border-right: 1px solid var(--border-primary);
+    width: 255px; flex-shrink: 0; border-right: 1px solid var(--border-primary);
     background: var(--bg-secondary); display: flex; flex-direction: column; overflow: hidden;
   }
   .sidebar.collapsed { display: none; }
+  .sidebar-backdrop { display: none; }
+  .sidebar-close-btn { display: none; }
   .sidebar-header {
     padding: 8px 10px; font-size: 11px; font-weight: 600; text-transform: uppercase;
     letter-spacing: 0.04em; color: var(--text-tertiary); border-bottom: 1px solid var(--border-secondary);
     display: flex; justify-content: space-between; align-items: center;
   }
-  .thread-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+  .thread-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 5px; }
+  .batch-group {
+    border: 1px solid var(--border-primary); border-radius: 8px; background: var(--bg-primary);
+    overflow: hidden; margin-bottom: 2px;
+  }
+  .batch-head {
+    display: flex; align-items: center; gap: 5px; padding: 6px 8px;
+    background: var(--bg-tertiary); cursor: pointer; font-size: 11.5px; font-weight: 600;
+  }
+  .batch-body { padding: 4px; display: flex; flex-direction: column; gap: 3px; }
+  .batch-body.collapsed { display: none; }
   .thread-item {
-    padding: 8px 9px; border-radius: 7px; border: 1px solid transparent;
+    padding: 7px 8px; border-radius: 7px; border: 1px solid transparent;
     cursor: pointer; background: transparent; text-align: left; width: 100%;
   }
   .thread-item:hover { background: var(--bg-tertiary); }
-  .thread-item.selected { background: var(--bg-primary); border-color: var(--ring-primary); box-shadow: 0 1px 2px rgba(0,0,0,0.05); }
-  .thread-item-top { display: flex; align-items: center; gap: 6px; margin-bottom: 3px; }
+  .thread-item.selected { background: var(--bg-primary); border-color: var(--ring-primary); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+  .thread-item-top { display: flex; align-items: center; gap: 5px; margin-bottom: 3px; flex-wrap: wrap; }
+  .thread-worker-title { font-size: 12px; font-weight: 600; color: var(--text-primary); margin-bottom: 2px; }
   .thread-goal {
-    font-size: 12px; font-weight: 500; color: var(--text-primary);
+    font-size: 11.5px; font-weight: 400; color: var(--text-secondary);
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   }
-  .thread-meta { font-size: 11px; color: var(--text-tertiary); margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .thread-meta { font-size: 10.5px; color: var(--text-tertiary); margin-top: 3px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .idx-dot {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 16px; padding: 0 4px; border-radius: 4px;
+    font-size: 10px; font-weight: 700; color: #fff; flex-shrink: 0;
+  }
 
-  .main-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
-  .stream-scroll { flex: 1; overflow-y: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 12px; }
-  .turn-block { display: flex; flex-direction: column; gap: 8px; }
+  .main-pane { flex: 1; display: flex; flex-direction: column; min-width: 0; max-width: 100%; position: relative; }
+
+  /* Multi-Subagent Team / Roster Tab Strip */
+  .team-strip {
+    display: none; flex-direction: column; gap: 5px;
+    padding: 7px 10px; background: var(--bg-secondary);
+    border-bottom: 1px solid var(--border-primary); flex-shrink: 0;
+    min-width: 0; max-width: 100%;
+  }
+  .team-strip.visible { display: flex; }
+  .team-strip-head {
+    display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600;
+    min-width: 0; max-width: 100%;
+  }
+  .team-strip-title {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;
+  }
+  .agent-tabs {
+    display: flex; align-items: stretch; gap: 6px; overflow-x: auto; padding-bottom: 2px;
+    scrollbar-width: thin; min-width: 0; max-width: 100%;
+  }
+  .agent-tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 5px 9px; border-radius: 7px; border: 1px solid var(--border-primary);
+    background: var(--bg-primary); cursor: pointer; flex-shrink: 0;
+    border-left: 3px solid var(--agent-accent, var(--border-primary));
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .agent-tab:hover { background: var(--bg-tertiary); }
+  .agent-tab.active {
+    background: var(--bg-info); border-color: var(--ring-primary);
+    border-left: 3px solid var(--agent-accent, var(--ring-primary));
+  }
+  .agent-tab-name { font-size: 11.5px; font-weight: 600; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent-tab-stat { font-size: 10.5px; color: var(--text-tertiary); }
+
+  /* Overview Grid */
+  .overview-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 10px;
+  }
+  .agent-card {
+    border: 1px solid var(--border-primary); border-radius: 9px;
+    border-top: 3px solid var(--agent-accent, var(--ring-primary));
+    background: var(--bg-primary); padding: 10px 11px;
+    display: flex; flex-direction: column; gap: 7px; cursor: pointer;
+    transition: border-color 0.12s, box-shadow 0.12s;
+  }
+  .agent-card:hover { border-color: var(--ring-primary); box-shadow: 0 2px 8px rgba(0,0,0,0.06); }
+  .agent-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .agent-card-title { font-weight: 600; font-size: 12.5px; flex: 1; min-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .agent-card-meta { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; color: var(--text-secondary); }
+  .agent-card-preview {
+    font-size: 12px; color: var(--text-secondary); background: var(--bg-secondary);
+    border-radius: 6px; padding: 6px 8px; border: 1px solid var(--border-secondary);
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    min-height: 44px;
+  }
+  .agent-card-foot { display: flex; align-items: center; gap: 6px; margin-top: auto; padding-top: 2px; }
+
+  /* Individual Subagent Identity Banner */
+  .agent-banner {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    padding: 8px 10px; border-radius: 8px; background: var(--bg-secondary);
+    border: 1px solid var(--border-primary);
+    border-left: 4px solid var(--agent-accent, var(--ring-primary));
+    min-width: 0; max-width: 100%;
+  }
+  .dep-link {
+    cursor: pointer; border-style: dashed;
+  }
+  .dep-link:hover { border-color: var(--ring-primary); background: var(--bg-info); color: var(--text-info); }
+
+  .stream-scroll { flex: 1; overflow-y: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 12px; min-width: 0; max-width: 100%; }
+  .turn-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }
   .turn-header {
     display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
     padding: 7px 10px; border-radius: var(--radius); background: var(--bg-secondary);
@@ -160,7 +256,7 @@
   .turn-title { font-weight: 600; }
   .card {
     border: 1px solid var(--border-primary); border-radius: var(--radius);
-    background: var(--bg-primary); overflow: hidden;
+    background: var(--bg-primary); overflow: hidden; min-width: 0; max-width: 100%;
   }
   .card.prompt { background: var(--bg-secondary); border-left: 3px solid var(--text-info); }
   .card.thinking { border-left: 3px solid #8b5cf6; background: var(--bg-secondary); }
@@ -175,9 +271,9 @@
   .card-head {
     display: flex; align-items: center; gap: 8px; padding: 7px 10px;
     font-size: 12px; font-weight: 600; background: rgba(127,127,127,0.04);
-    border-bottom: 1px solid var(--border-secondary);
+    border-bottom: 1px solid var(--border-secondary); min-width: 0; max-width: 100%;
   }
-  .card-body { padding: 8px 10px; font-size: 12.5px; word-break: break-word; }
+  .card-body { padding: 8px 10px; font-size: 12.5px; word-break: break-word; min-width: 0; max-width: 100%; }
   details.card > summary.card-head { cursor: pointer; list-style: none; user-select: none; }
   details.card > summary.card-head::-webkit-details-marker { display: none; }
   details.card:not([open]) > summary.card-head { border-bottom: none; }
@@ -211,6 +307,7 @@
   .control-bar {
     padding: 8px 12px; border-top: 1px solid var(--border-primary);
     background: var(--bg-secondary); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex-shrink: 0;
+    min-width: 0; max-width: 100%;
   }
   .steer-input {
     flex: 1; min-width: 180px; padding: 6px 10px; border-radius: 6px;
@@ -247,7 +344,7 @@
   .diff-del { color: var(--text-danger); background: var(--bg-danger); display: block; }
   .diff-hdr { color: var(--text-info); font-weight: 600; display: block; }
   .empty-state {
-    margin: auto; text-align: center; padding: 32px 20px; color: var(--text-secondary); max-width: 420px;
+    margin: auto; text-align: center; padding: 32px 20px; color: var(--text-secondary); max-width: 440px;
   }
   table.vtable { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
   table.vtable th, table.vtable td {
@@ -255,10 +352,23 @@
   }
   table.vtable th { background: var(--bg-secondary); font-weight: 600; }
 
-  @media (max-width: 739px) {
-    .sidebar { display: none !important; }
-    .sidebar-toggle { display: none !important; }
-    .narrow-select { display: inline-block; }
+  @media (max-width: 859px) and (min-width: 520px) {
+    .sidebar {
+      width: clamp(190px, 31%, 230px);
+    }
+  }
+
+  @media (max-width: 519px) {
+    .sidebar:not(.collapsed) {
+      position: absolute; top: 0; bottom: 0; left: 0; z-index: 25;
+      width: min(260px, 86vw); box-shadow: 4px 0 18px rgba(0,0,0,0.35);
+    }
+    .sidebar-backdrop.open {
+      display: block; position: absolute; inset: 0; z-index: 20; background: rgba(0,0,0,0.5);
+    }
+    .sidebar-close-btn {
+      display: inline-flex;
+    }
   }
 </style>
 </head>
@@ -270,11 +380,16 @@
       <span>Codex Trace</span>
       <span class="badge" id="activeBadge">0 running</span>
     </div>
-    <select class="narrow-select" id="narrowThreadSelect" title="Select Codex thread"></select>
+    <div class="scope-seg" id="scopeSeg">
+      <button id="btnScopeCurrent" class="active" title="Show only Codex subagents started in the current Antigravity chat">This Chat</button>
+      <button id="btnScopeAll" title="Show Codex runs across all conversations">All</button>
+    </div>
+    <span class="conv-pill" id="convContextPill" title="Active main conversation">Current Chat</span>
+    <select class="conv-select" id="convFilterSelect" style="display:none;" title="Filter by main conversation"></select>
     <div class="spacer"></div>
-    <button class="btn xs active" id="btnAutoFollow" title="Auto-switch to newly started running jobs">Auto-follow</button>
+    <button class="btn xs active" id="btnAutoFollow" title="Auto-switch to newly started running jobs">Follow</button>
     <button class="btn xs" id="btnViewMode" title="Toggle Full Thread vs Single Turn">Thread</button>
-    <button class="btn xs" id="btnToggleThinking" title="Expand or collapse all thinking blocks">Thinking +</button>
+    <button class="btn xs" id="btnToggleThinking" title="Expand or collapse all thinking blocks">Think +</button>
     <button class="btn xs" id="btnRefresh" title="Refresh now">↻</button>
   </div>
 
@@ -291,18 +406,21 @@
   </div>
 
   <div class="workspace">
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-header">
         <span>Threads & Teams</span>
         <div style="display:flex;align-items:center;gap:6px;">
           <button class="btn xs active" id="btnGroupBatch" title="Toggle Batch/Team grouping">Team</button>
           <span id="threadCount">0</span>
+          <button class="btn xs sidebar-close-btn" id="btnCloseSidebar" title="Close sidebar">✕</button>
         </div>
       </div>
       <div class="thread-list" id="threadList"></div>
     </aside>
 
     <main class="main-pane">
+      <div class="team-strip" id="teamStrip"></div>
       <div class="stream-scroll" id="streamScroll">
         <div class="empty-state" id="emptyState">
           <div style="font-weight:600;font-size:14px;margin-bottom:6px;">Waiting for Codex Trace...</div>
@@ -333,9 +451,21 @@
 (() => {
   'use strict';
 
+  const AGENT_COLORS = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#f97316', '#6366f1'];
+  const SIDEBAR_AUTO_COLLAPSE_WIDTH = 820;
+  const SIDEBAR_DRAWER_WIDTH = 520;
+
   const state = {
+    initialized: false,
+    pendingToolResult: null,
+    isGlobalSurface: false,
     hostCapabilities: {},
     hostContext: {},
+    hostContextConvId: null,
+    scope: 'current', // 'current' | 'all'
+    selectedConvFilter: '', // '' | '<convId>' | '__legacy__' (used in 'all' scope)
+    activeConversation: null, // { conversation_id, title, source }
+    conversations: [],
     serverRev: 0,
     activeCount: 0,
     queuedCount: 0,
@@ -346,18 +476,22 @@
     conversation: null,
     selectedThreadId: null,
     selectedJobId: null,
+    selectedBatchId: null,
+    viewTarget: 'agent', // 'agent' | 'overview'
+    userPinnedSelection: false,
     viewMode: 'thread',
     autoFollow: true,
     filter: 'all',
     searchQuery: '',
     thinkingDefaultOpen: true,
-    sidebarCollapsed: false,
-    openDetails: new Map(), // key -> boolean
+    sidebarUserToggled: false,
+    sidebarCollapsed: typeof window !== 'undefined' ? window.innerWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH : false,
+    openDetails: new Map(),
     isNearBottom: true,
     pollRunning: false,
-    pollTimer: null,
     destroyed: false,
     knownRunningJobIds: new Set(),
+    knownBatchIds: new Set(),
     lastModalRaw: '',
   };
 
@@ -553,25 +687,178 @@
     return '';
   }
 
+  function isTerminalStatus(status) {
+    return status !== 'running' && status !== 'queued';
+  }
+
+  function shortConvLabel(convId, title) {
+    if (title) return title;
+    if (!convId) return 'Current Chat';
+    if (convId === '__legacy__') return 'Legacy / Unscoped';
+    return convId.length > 14 ? convId.slice(0, 8) + '…' : convId;
+  }
+
+  function agentColor(idx) {
+    const n = Number.isFinite(idx) && idx >= 0 ? idx : 0;
+    return AGENT_COLORS[n % AGENT_COLORS.length];
+  }
+
+  function getActiveBatch() {
+    if (state.selectedBatchId) {
+      const b = state.batches.find((x) => x.batch_id === state.selectedBatchId);
+      if (b) return b;
+    }
+    const selThread = state.threads.find(
+      (t) => t.latest_job_id === state.selectedJobId || (state.selectedThreadId && t.thread_id === state.selectedThreadId),
+    );
+    if (selThread?.batch_id) {
+      return state.batches.find((x) => x.batch_id === selThread.batch_id) || null;
+    }
+    return state.batches[0] || null;
+  }
+
+  function getRosterSubagents() {
+    const batch = getActiveBatch();
+    if (batch && Array.isArray(batch.workers) && batch.workers.length > 0) {
+      const threadByJob = new Map(state.threads.map((t) => [t.latest_job_id, t]));
+      return {
+        mode: 'batch',
+        batch,
+        agents: batch.workers
+          .slice()
+          .sort((a, b) => (a.worker_index ?? 0) - (b.worker_index ?? 0))
+          .map((w, idx) => {
+            const th = threadByJob.get(w.job_id);
+            return {
+              job_id: w.job_id,
+              thread_id: th?.thread_id || w.thread_id || null,
+              worker_id: w.id || w.worker_name || w.job_id,
+              worker_name: w.worker_name || th?.worker_name || ('Agent #' + (idx + 1)),
+              worker_index: Number.isInteger(w.worker_index) ? w.worker_index : idx,
+              role: w.role || th?.role || 'worker',
+              status: th?.status || w.status || 'unknown',
+              workspace_mode: w.workspace_mode || th?.workspace_mode || 'inherit',
+              depends_on: Array.isArray(w.depends_on) ? w.depends_on : th?.depends_on || [],
+              goal: w.goal || th?.latest_goal || th?.goal || '',
+              duration_ms: th?.duration_ms ?? w.duration_ms ?? null,
+              command_count: th?.command_count ?? w.command_count ?? 0,
+              file_change_count: th?.file_change_count ?? w.file_change_count ?? 0,
+              error_count: th?.error_count ?? w.error_count ?? 0,
+              out_of_scope_count: th?.out_of_scope_count ?? w.out_of_scope_count ?? 0,
+              has_patch: Boolean(th?.has_patch ?? w.has_patch),
+              handback_status: th?.handback_status || w.handback_status || null,
+              handback_summary: th?.handback_summary || w.handback_summary || '',
+              live_progress: th?.live_progress || w.live_progress || null,
+              turn_count: th?.turn_count || 1,
+            };
+          }),
+      };
+    }
+
+    if (state.threads.length >= 2) {
+      return {
+        mode: 'threads',
+        batch: null,
+        agents: state.threads.map((t, idx) => ({
+          job_id: t.latest_job_id,
+          thread_id: t.thread_id || null,
+          worker_id: t.latest_job_id,
+          worker_name: t.worker_name || t.latest_goal || t.goal || ('Subagent #' + (idx + 1)),
+          worker_index: idx,
+          role: t.role || 'worker',
+          status: t.status || 'unknown',
+          workspace_mode: t.workspace_mode || 'inherit',
+          depends_on: Array.isArray(t.depends_on) ? t.depends_on : [],
+          goal: t.latest_goal || t.goal || '',
+          duration_ms: t.duration_ms ?? null,
+          command_count: t.command_count ?? 0,
+          file_change_count: t.file_change_count ?? 0,
+          error_count: t.error_count ?? 0,
+          out_of_scope_count: t.out_of_scope_count ?? 0,
+          has_patch: Boolean(t.has_patch),
+          handback_status: t.handback_status || null,
+          handback_summary: t.handback_summary || '',
+          live_progress: t.live_progress || null,
+          turn_count: t.turn_count || 1,
+        })),
+      };
+    }
+
+    return null;
+  }
+
+  function resetSelectionForConversationSwitch() {
+    state.selectedJobId = null;
+    state.selectedThreadId = null;
+    state.selectedBatchId = null;
+    state.viewTarget = 'agent';
+    state.userPinnedSelection = false;
+    state.knownRunningJobIds.clear();
+    state.knownBatchIds.clear();
+    state.conversation = null;
+  }
+
   function applyIncomingPayload(data, { fromToolResult = false } = {}) {
     if (!data || typeof data !== 'object') return;
+    if (fromToolResult && !state.initialized) {
+      state.pendingToolResult = data;
+      return;
+    }
+    if (fromToolResult && data.scope && data.scope !== state.scope) {
+      return;
+    }
+
+    const prevConvId = state.activeConversation?.conversation_id || null;
+    if (data.active_conversation !== undefined) {
+      state.activeConversation = data.active_conversation;
+    }
+    const nextConvId = state.activeConversation?.conversation_id || null;
+    if (state.scope === 'current' && prevConvId && nextConvId && prevConvId !== nextConvId) {
+      resetSelectionForConversationSwitch();
+    }
+
     if (typeof data.server_rev === 'number') state.serverRev = data.server_rev;
     if (typeof data.active_count === 'number') state.activeCount = data.active_count;
     if (typeof data.queued_count === 'number') state.queuedCount = data.queued_count;
+    if (Array.isArray(data.conversations)) state.conversations = data.conversations;
     if (Array.isArray(data.batches)) state.batches = data.batches;
+
     if (Array.isArray(data.threads)) {
       state.threads = data.threads;
+      const validIds = new Set(data.threads.map((t) => t.latest_job_id));
+      if (state.selectedJobId && !validIds.has(state.selectedJobId)) {
+        state.selectedJobId = null;
+        state.selectedThreadId = null;
+        state.selectedBatchId = null;
+        state.userPinnedSelection = false;
+      }
+
+      const selectedThread = state.threads.find((t) => t.latest_job_id === state.selectedJobId) || null;
       const nowRunning = data.threads.filter((t) => t.status === 'running');
       for (const t of nowRunning) {
         if (!state.knownRunningJobIds.has(t.latest_job_id)) {
           state.knownRunningJobIds.add(t.latest_job_id);
+          const isNewBatch = t.batch_id && !state.knownBatchIds.has(t.batch_id);
+          if (t.batch_id) state.knownBatchIds.add(t.batch_id);
+
           if (state.autoFollow && !fromToolResult) {
-            state.selectedThreadId = t.thread_id || null;
-            state.selectedJobId = t.latest_job_id;
+            const nothingSelected = !state.selectedJobId;
+            const selectedSameBatch = Boolean(selectedThread?.batch_id && selectedThread.batch_id === t.batch_id);
+            const selectedStillRunning = Boolean(selectedThread && !isTerminalStatus(selectedThread.status));
+            const shouldSwitch =
+              nothingSelected ||
+              (!state.userPinnedSelection && !selectedStillRunning && (isNewBatch || !selectedSameBatch));
+            if (shouldSwitch) {
+              state.selectedThreadId = t.thread_id || null;
+              state.selectedJobId = t.latest_job_id;
+              state.selectedBatchId = t.batch_id || null;
+              state.viewTarget = 'agent';
+            }
           }
         }
       }
     }
+
     if (data.conversation) {
       state.conversation = data.conversation;
       if (!state.selectedJobId && data.conversation.job_id) {
@@ -602,26 +889,68 @@
     return defaultOpen;
   }
 
-  function renderThreadItemBtn(t, activeKey) {
-    const isSel = (t.thread_id && t.thread_id === activeKey) || t.latest_job_id === activeKey;
+  function renderScopeControls() {
+    document.getElementById('btnScopeCurrent').classList.toggle('active', state.scope === 'current');
+    document.getElementById('btnScopeAll').classList.toggle('active', state.scope === 'all');
+
+    const pill = document.getElementById('convContextPill');
+    const sel = document.getElementById('convFilterSelect');
+    if (state.scope === 'current') {
+      pill.style.display = 'inline-block';
+      sel.style.display = 'none';
+      const cid = state.activeConversation?.conversation_id || state.hostContextConvId || '';
+      const label = shortConvLabel(cid, state.activeConversation?.title || '');
+      pill.textContent = label;
+      pill.title = cid ? (label + ' (' + cid + ')') : 'Current main conversation';
+    } else {
+      pill.style.display = 'none';
+      sel.style.display = 'inline-block';
+      const opts = ['<option value="">All Conversations (' + state.threads.length + ')</option>'];
+      for (const c of state.conversations || []) {
+        const lbl = shortConvLabel(c.conversation_id, c.title) + ' (' + c.thread_count + ')';
+        const isSel = state.selectedConvFilter === c.conversation_id ? 'selected' : '';
+        opts.push('<option value="' + esc(c.conversation_id) + '" ' + isSel + '>' + esc(lbl) + '</option>');
+      }
+      sel.innerHTML = opts.join('');
+    }
+  }
+
+  function renderThreadItemBtn(t, activeKey, batchIdx = null) {
+    const isSel =
+      state.viewTarget === 'agent' &&
+      ((t.thread_id && t.thread_id === activeKey) || t.latest_job_id === activeKey);
     const stCls = statusBadgeClass(t.status);
     const forkTag = t.forked_from_thread_id ? '<span class="badge">fork</span>' : '';
-    const turnTag = t.turn_count > 1 ? '<span class="badge">' + t.turn_count + ' turns</span>' : '';
+    const turnTag = t.turn_count > 1 ? '<span class="badge">' + t.turn_count + 't</span>' : '';
     const roleTag = t.role ? '<span class="badge role-' + esc(t.role) + '">' + esc(t.role) + '</span>' : '';
-    const titleText = t.worker_name ? ('[' + t.worker_name + '] ' + (t.latest_goal || t.goal)) : (t.latest_goal || t.goal);
+    const idxVal = Number.isInteger(t.worker_index) ? t.worker_index : batchIdx;
+    const idxChip = Number.isInteger(idxVal)
+      ? '<span class="idx-dot" style="background:' + agentColor(idxVal) + ';">#' + (idxVal + 1) + '</span>'
+      : '';
+    const hasWorkerName = Boolean(t.worker_name);
+    const primaryTitle = hasWorkerName ? t.worker_name : (t.latest_goal || t.goal);
+    const subGoal = hasWorkerName ? (t.live_progress?.latest_summary || t.latest_goal || t.goal) : '';
+    const convBadge =
+      state.scope === 'all' && !t.batch_id && (t.host_conversation_title || t.host_conversation_id)
+        ? '<span class="badge" title="' + esc(t.host_conversation_id || '') + '">' + esc(shortConvLabel(t.host_conversation_id, t.host_conversation_title).slice(0, 18)) + '</span>'
+        : '';
+
     return (
-      '<button class="thread-item ' + (isSel ? 'selected' : '') + '" data-job="' + esc(t.latest_job_id) + '" data-thread="' + esc(t.thread_id || '') + '">' +
+      '<button class="thread-item ' + (isSel ? 'selected' : '') + '" data-job="' + esc(t.latest_job_id) + '" data-thread="' + esc(t.thread_id || '') + '" data-batch="' + esc(t.batch_id || '') + '">' +
         '<div class="thread-item-top">' +
+          idxChip +
           '<span class="badge ' + stCls + '">' + (t.status === 'running' ? '<span class="dot pulse"></span>' : '') + esc(t.status) + '</span>' +
           roleTag + turnTag + forkTag +
           '<span class="spacer"></span>' +
           '<span style="font-size:10.5px;color:var(--text-tertiary);">' + esc(fmtRelTime(t.latest_started_at)) + '</span>' +
         '</div>' +
-        '<div class="thread-goal">' + esc(titleText) + '</div>' +
+        (hasWorkerName ? '<div class="thread-worker-title">' + esc(primaryTitle) + '</div>' : '') +
+        '<div class="thread-goal">' + esc(hasWorkerName ? subGoal : primaryTitle) + '</div>' +
         '<div class="thread-meta">' +
           '<span>' + esc(t.backend) + '</span>' +
           '<span>' + esc(t.model || 'default') + '</span>' +
           (t.duration_ms ? '<span>' + esc(fmtDuration(t.duration_ms)) + '</span>' : '') +
+          convBadge +
         '</div>' +
       '</button>'
     );
@@ -637,69 +966,192 @@
 
     document.getElementById('threadCount').textContent = String(state.threads.length);
     const listEl = document.getElementById('threadList');
-    const selectEl = document.getElementById('narrowThreadSelect');
 
     if (state.threads.length === 0) {
-      listEl.innerHTML = '<div style="padding:12px;color:var(--text-tertiary);font-size:12px;">No Codex runs yet.</div>';
-      selectEl.innerHTML = '<option value="">No runs</option>';
+      const msg =
+        state.scope === 'current'
+          ? 'No Codex subagents in this chat yet.'
+          : 'No Codex runs yet.';
+      listEl.innerHTML = '<div style="padding:12px;color:var(--text-tertiary);font-size:12px;">' + esc(msg) + '</div>';
       return;
     }
 
     const activeKey = state.selectedThreadId || state.selectedJobId;
     if (!state.groupByBatch) {
       listEl.innerHTML = state.threads.map((t) => renderThreadItemBtn(t, activeKey)).join('');
-    } else {
-      const batchMap = new Map((state.batches || []).map((b) => [b.batch_id, b]));
-      const renderedBatches = new Set();
-      const threadsByBatch = new Map();
-      for (const t of state.threads) {
-        if (t.batch_id) {
-          if (!threadsByBatch.has(t.batch_id)) threadsByBatch.set(t.batch_id, []);
-          threadsByBatch.get(t.batch_id).push(t);
-        }
-      }
-      const chunks = [];
-      for (const t of state.threads) {
-        if (!t.batch_id) {
-          chunks.push(renderThreadItemBtn(t, activeKey));
-          continue;
-        }
-        if (renderedBatches.has(t.batch_id)) continue;
-        renderedBatches.add(t.batch_id);
-        const members = threadsByBatch.get(t.batch_id) || [];
-        const bMeta = batchMap.get(t.batch_id);
-        const bTitle = bMeta?.title || t.batch_title || t.batch_id;
-        const bStatus = bMeta?.status || (members.some((m) => m.status === 'running' || m.status === 'queued') ? 'running' : 'completed');
-        const c = bMeta?.counts || {
-          total: members.length,
-          completed: members.filter((m) => m.status === 'completed').length,
-          running: members.filter((m) => m.status === 'running').length,
-          queued: members.filter((m) => m.status === 'queued').length,
-        };
-        const collapsed = state.collapsedBatches.has(t.batch_id);
-        chunks.push(
-          '<div class="batch-group">' +
-            '<div class="batch-head" data-batch="' + esc(t.batch_id) + '">' +
-              '<span>' + (collapsed ? '▸' : '▾') + '</span>' +
-              '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(bTitle) + '">' + esc(bTitle) + '</span>' +
-              '<span class="badge ' + statusBadgeClass(bStatus) + '">' + c.completed + '/' + c.total + (c.queued > 0 ? ' · ' + c.queued + 'q' : '') + '</span>' +
-              (bStatus === 'running' ? '<button class="btn danger xs cancel-batch-btn" data-batch="' + esc(t.batch_id) + '" title="Cancel all active/queued workers in batch">✕</button>' : '') +
-            '</div>' +
-            '<div class="batch-body ' + (collapsed ? 'collapsed' : '') + '">' +
-              members.map((m) => renderThreadItemBtn(m, activeKey)).join('') +
-            '</div>' +
-          '</div>'
-        );
-      }
-      listEl.innerHTML = chunks.join('');
+      return;
     }
 
-    selectEl.innerHTML = state.threads.map((t) => {
-      const val = t.thread_id || t.latest_job_id;
-      const isSel = (t.thread_id && t.thread_id === activeKey) || t.latest_job_id === activeKey;
-      const label = '[' + t.status + (t.role ? '/' + t.role : '') + '] ' + (t.latest_goal || t.goal).slice(0, 42);
-      return '<option value="' + esc(val) + '" data-job="' + esc(t.latest_job_id) + '" ' + (isSel ? 'selected' : '') + '>' + esc(label) + '</option>';
+    const batchMap = new Map((state.batches || []).map((b) => [b.batch_id, b]));
+    const renderedBatches = new Set();
+    const threadsByBatch = new Map();
+    for (const t of state.threads) {
+      if (t.batch_id) {
+        if (!threadsByBatch.has(t.batch_id)) threadsByBatch.set(t.batch_id, []);
+        threadsByBatch.get(t.batch_id).push(t);
+      }
+    }
+
+    const chunks = [];
+    for (const t of state.threads) {
+      if (!t.batch_id) {
+        chunks.push(renderThreadItemBtn(t, activeKey));
+        continue;
+      }
+      if (renderedBatches.has(t.batch_id)) continue;
+      renderedBatches.add(t.batch_id);
+      const members = (threadsByBatch.get(t.batch_id) || []).slice().sort((a, b) => {
+        const ia = Number.isInteger(a.worker_index) ? a.worker_index : 9999;
+        const ib = Number.isInteger(b.worker_index) ? b.worker_index : 9999;
+        return ia - ib;
+      });
+      const bMeta = batchMap.get(t.batch_id);
+      const bTitle = bMeta?.title || t.batch_title || t.batch_id;
+      const bStatus = bMeta?.status || (members.some((m) => m.status === 'running' || m.status === 'queued') ? 'running' : 'completed');
+      const c = bMeta?.counts || {
+        total: members.length,
+        completed: members.filter((m) => m.status === 'completed').length,
+        running: members.filter((m) => m.status === 'running').length,
+        queued: members.filter((m) => m.status === 'queued').length,
+      };
+      const collapsed = state.collapsedBatches.has(t.batch_id);
+      chunks.push(
+        '<div class="batch-group">' +
+          '<div class="batch-head" data-batch="' + esc(t.batch_id) + '">' +
+            '<span>' + (collapsed ? '▸' : '▾') + '</span>' +
+            '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + esc(bTitle) + '">' + esc(bTitle) + '</span>' +
+            '<span class="badge ' + statusBadgeClass(bStatus) + '">' + c.completed + '/' + c.total + (c.queued > 0 ? ' · ' + c.queued + 'q' : '') + '</span>' +
+            '<button class="btn xs overview-batch-btn" data-batch="' + esc(t.batch_id) + '" title="Open Team Overview">⊞</button>' +
+            (bStatus === 'running' ? '<button class="btn danger xs cancel-batch-btn" data-batch="' + esc(t.batch_id) + '" title="Cancel all active/queued workers in batch">✕</button>' : '') +
+          '</div>' +
+          '<div class="batch-body ' + (collapsed ? 'collapsed' : '') + '">' +
+            members.map((m, i) => renderThreadItemBtn(m, activeKey, i)).join('') +
+          '</div>' +
+        '</div>'
+      );
+    }
+    listEl.innerHTML = chunks.join('');
+  }
+
+  function renderTeamStrip() {
+    const stripEl = document.getElementById('teamStrip');
+    const roster = getRosterSubagents();
+    if (!roster || roster.agents.length === 0) {
+      stripEl.classList.remove('visible');
+      stripEl.innerHTML = '';
+      return;
+    }
+
+    stripEl.classList.add('visible');
+    const activeJobId = state.selectedJobId || state.conversation?.job_id || null;
+    const isOverview = state.viewTarget === 'overview';
+    const b = roster.batch;
+
+    let headHtml = '';
+    if (b) {
+      const c = b.counts || { total: roster.agents.length, completed: 0, running: 0, queued: 0 };
+      headHtml =
+        '<div class="team-strip-head">' +
+          '<span class="badge ' + statusBadgeClass(b.status) + '">' + (b.status === 'running' ? '<span class="dot pulse"></span>' : '') + c.completed + '/' + c.total + '</span>' +
+          '<span class="team-strip-title" title="' + esc(b.title) + '">' + esc(b.title) + '</span>' +
+          (b.status === 'running' ? '<button class="btn danger xs cancel-batch-btn" data-batch="' + esc(b.batch_id) + '">Cancel Team</button>' : '') +
+        '</div>';
+    }
+
+    const overviewBtn =
+      '<button class="agent-tab ' + (isOverview ? 'active' : '') + '" data-view-target="overview" style="--agent-accent: var(--ring-primary);">' +
+        '<span>⊞</span>' +
+        '<span class="agent-tab-name">Overview (' + roster.agents.length + ')</span>' +
+      '</button>';
+
+    const agentBtns = roster.agents.map((ag) => {
+      const isActive = !isOverview && ag.job_id === activeJobId;
+      const color = agentColor(ag.worker_index);
+      const stCls = statusBadgeClass(ag.status);
+      const statText =
+        ag.status === 'running'
+          ? (ag.command_count + ' cmds')
+          : ag.duration_ms
+            ? fmtDuration(ag.duration_ms)
+            : ag.status;
+      return (
+        '<button class="agent-tab ' + (isActive ? 'active' : '') + '" data-view-target="agent" data-job="' + esc(ag.job_id) + '" data-thread="' + esc(ag.thread_id || '') + '" data-batch="' + esc(b?.batch_id || '') + '" style="--agent-accent:' + color + ';" title="' + esc(ag.worker_name + ' — ' + ag.goal) + '">' +
+          '<span class="idx-dot" style="background:' + color + ';">#' + (ag.worker_index + 1) + '</span>' +
+          '<span class="badge ' + stCls + '" style="padding:1px 5px;">' + (ag.status === 'running' ? '<span class="dot pulse"></span>' : '<span class="dot"></span>') + '</span>' +
+          '<span class="agent-tab-name">' + esc(ag.worker_name) + '</span>' +
+          '<span class="badge role-' + esc(ag.role) + '" style="padding:1px 5px;">' + esc(ag.role) + '</span>' +
+          '<span class="agent-tab-stat">' + esc(statText) + (ag.turn_count > 1 ? ' · ' + ag.turn_count + 't' : '') + '</span>' +
+        '</button>'
+      );
     }).join('');
+
+    stripEl.innerHTML = headHtml + '<div class="agent-tabs">' + overviewBtn + agentBtns + '</div>';
+  }
+
+  function renderTeamOverview(roster) {
+    const cards = roster.agents.map((ag) => {
+      const color = agentColor(ag.worker_index);
+      const stCls = statusBadgeClass(ag.status);
+      let preview = ag.handback_summary || ag.goal || '(no summary yet)';
+      if (ag.status === 'running') {
+        preview = ag.live_progress?.latest_snippet || ag.live_progress?.latest_summary || ag.goal || 'Running...';
+      } else if (ag.status === 'queued') {
+        preview = ag.depends_on?.length > 0 ? ('Waiting on: ' + ag.depends_on.join(', ')) : 'Queued in FIFO pool...';
+      }
+      const depsHtml = (ag.depends_on || []).map((d) => '<span class="badge">after: ' + esc(d) + '</span>').join('');
+      return (
+        '<div class="agent-card" data-job="' + esc(ag.job_id) + '" data-thread="' + esc(ag.thread_id || '') + '" data-batch="' + esc(roster.batch?.batch_id || '') + '" style="--agent-accent:' + color + ';">' +
+          '<div class="agent-card-head">' +
+            '<span class="idx-dot" style="background:' + color + ';">#' + (ag.worker_index + 1) + '</span>' +
+            '<span class="agent-card-title" title="' + esc(ag.worker_name) + '">' + esc(ag.worker_name) + '</span>' +
+            '<span class="badge role-' + esc(ag.role) + '">' + esc(ag.role) + '</span>' +
+            '<span class="badge ' + stCls + '">' + (ag.status === 'running' ? '<span class="dot pulse"></span>' : '') + esc(ag.status) + '</span>' +
+          '</div>' +
+          '<div class="agent-card-meta">' +
+            '<span class="badge">' + esc(ag.workspace_mode) + '</span>' +
+            (ag.duration_ms ? '<span class="badge">' + esc(fmtDuration(ag.duration_ms)) + '</span>' : '') +
+            '<span class="badge">' + ag.command_count + ' cmds · ' + ag.file_change_count + ' files' + (ag.error_count > 0 ? ' · ' + ag.error_count + ' err' : '') + '</span>' +
+            (ag.out_of_scope_count > 0 ? '<span class="badge warn">OOS: ' + ag.out_of_scope_count + '</span>' : '') +
+            depsHtml +
+          '</div>' +
+          '<div class="agent-card-preview">' + esc(preview) + '</div>' +
+          '<div class="agent-card-foot">' +
+            '<button class="btn xs primary open-agent-btn" data-job="' + esc(ag.job_id) + '" data-thread="' + esc(ag.thread_id || '') + '" data-batch="' + esc(roster.batch?.batch_id || '') + '">View Dialogue →</button>' +
+            (ag.has_patch ? '<button class="btn xs load-detail-btn" data-kind="diff" data-job="' + esc(ag.job_id) + '" data-title="Git Diff (' + esc(ag.worker_name) + ')">Diff</button>' : '') +
+            ((ag.status === 'running' || ag.status === 'queued') ? '<button class="btn danger xs cancel-agent-btn" data-job="' + esc(ag.job_id) + '">Cancel</button>' : '') +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+    return '<div class="overview-grid">' + cards + '</div>';
+  }
+
+  function renderAgentBanner(turn, roster) {
+    if (!turn) return '';
+    const idx = Number.isInteger(turn.worker_index) ? turn.worker_index : 0;
+    const color = agentColor(idx);
+    const label = turn.worker_name || turn.goal || turn.job_id;
+    const deps = Array.isArray(turn.depends_on) ? turn.depends_on : [];
+    const depBadges = deps.map((depId) => {
+      const target = roster?.agents?.find((a) => a.worker_id === depId || a.worker_name === depId);
+      if (target) {
+        return '<button class="badge dep-link jump-agent-btn" data-job="' + esc(target.job_id) + '" data-thread="' + esc(target.thread_id || '') + '" title="Jump to upstream subagent">after: ' + esc(depId) + '</button>';
+      }
+      return '<span class="badge">after: ' + esc(depId) + '</span>';
+    }).join('');
+
+    return (
+      '<div class="agent-banner" style="--agent-accent:' + color + ';">' +
+        '<span class="idx-dot" style="background:' + color + ';">#' + (idx + 1) + '</span>' +
+        '<span style="font-weight:600;font-size:12.5px;">' + esc(label) + '</span>' +
+        (turn.role ? '<span class="badge role-' + esc(turn.role) + '">' + esc(turn.role) + '</span>' : '') +
+        '<span class="badge ' + statusBadgeClass(turn.status) + '">' + (turn.status === 'running' ? '<span class="dot pulse"></span>' : '') + esc(turn.status) + '</span>' +
+        '<span class="badge">' + esc(turn.workspace_mode || 'inherit') + '</span>' +
+        depBadges +
+        '<span class="spacer"></span>' +
+        (roster && roster.agents.length >= 2 ? '<button class="btn xs" id="btnBackOverview">← Overview</button>' : '') +
+      '</div>'
+    );
   }
 
   function renderTurn(turn) {
@@ -731,7 +1183,6 @@
       '<code class="inline">' + esc(turn.job_id) + '</code>' +
     '</div>';
 
-    // Prompt card (hidden only when filtering to specific non-prompt categories without search)
     if (state.filter === 'all' || (q && (turn.goal + ' ' + turn.prompt.text).toLowerCase().includes(q))) {
       const pKey = turn.job_id + ':prompt';
       const pOpen = getDetailOpen(pKey, false);
@@ -739,8 +1190,7 @@
         '<summary class="card-head">' +
           '<span class="chev">▶</span>' +
           '<span>Orchestrator Prompt</span>' +
-          '<span class="spacer"></span>' +
-          '<span style="font-weight:400;color:var(--text-secondary);max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(turn.goal) + '</span>' +
+          '<span style="font-weight:400;color:var(--text-secondary);min-width:0;flex:1;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(turn.goal) + '</span>' +
         '</summary>' +
         '<div class="card-body">' +
           '<pre class="code-block">' + esc(turn.prompt.text) + '</pre>' +
@@ -793,8 +1243,7 @@
         html += '<details class="card command" data-dkey="' + esc(dKey) + '" ' + (isOpen ? 'open' : '') + '>' +
           '<summary class="card-head">' +
             '<span class="chev">▶</span>' +
-            '<span style="font-family:var(--font-mono);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:75%;">$ ' + esc(it.command) + '</span>' +
-            '<span class="spacer"></span>' +
+            '<span style="font-family:var(--font-mono);font-size:11.5px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">$ ' + esc(it.command) + '</span>' +
             stBadge +
           '</summary>' +
           '<div class="card-body">' +
@@ -829,7 +1278,12 @@
         const list = (it.items || []).map((p) => '<li>' + esc(typeof p === 'string' ? p : JSON.stringify(p)) + '</li>').join('');
         html += '<div class="card"><div class="card-head"><span>Subagent Plan</span></div><div class="card-body"><ul class="md-ul">' + list + '</ul></div></div>';
       } else if (it.kind === 'subagent') {
-        html += '<div class="card"><div class="card-head"><span>Inner Subagent · ' + esc(it.tool || 'call') + '</span><span class="spacer"></span><span class="badge">' + esc(it.status || 'completed') + '</span></div>' +
+        const matchedThread = it.target_thread_id
+          ? state.threads.find((th) => th.thread_id === it.target_thread_id)
+          : null;
+        html += '<div class="card"><div class="card-head"><span>Inner Subagent · ' + esc(it.tool || 'call') + '</span><span class="spacer"></span>' +
+          (matchedThread ? '<button class="btn xs jump-agent-btn" data-job="' + esc(matchedThread.latest_job_id) + '" data-thread="' + esc(matchedThread.thread_id) + '">Open Thread</button>' : '') +
+          '<span class="badge">' + esc(it.status || 'completed') + '</span></div>' +
           '<div class="card-body">' +
             (it.target_thread_id ? '<div>Target: <code class="inline">' + esc(it.target_thread_id) + '</code></div>' : '') +
             (it.prompt_excerpt ? '<pre class="code-block">' + esc(it.prompt_excerpt) + '</pre>' : esc(it.summary || '')) +
@@ -844,7 +1298,6 @@
       }
     }
 
-    // If handback exists on finished turn and wasn't already rendered as handback_message
     const hasHandbackCard = filteredItems.some((it) => it.kind === 'handback_message');
     if (!hasHandbackCard && turn.handback && (state.filter === 'all' || state.filter === 'dialogue')) {
       html += renderHandbackCard(turn, turn.handback, quoteBtn);
@@ -889,19 +1342,41 @@
 
   function renderConversation() {
     const scrollEl = document.getElementById('streamScroll');
+    const roster = getRosterSubagents();
+
+    if (state.viewTarget === 'overview' && roster && roster.agents.length > 0) {
+      scrollEl.innerHTML = renderTeamOverview(roster);
+      renderControlBar(null, roster);
+      return;
+    }
+
     const conv = state.conversation;
     if (!conv || conv.empty || !Array.isArray(conv.turns) || conv.turns.length === 0) {
+      const convName = shortConvLabel(
+        state.activeConversation?.conversation_id || state.hostContextConvId || '',
+        state.activeConversation?.title || '',
+      );
+      const emptyTitle =
+        state.scope === 'current'
+          ? 'No Codex Subagents in "' + convName + '" Yet'
+          : 'Waiting for Codex Trace...';
+      const emptyDesc =
+        state.scope === 'current'
+          ? 'Run <code class="inline">/codex-orchestrator</code> in this conversation to watch live subagent dialogues here, or switch to <strong>All</strong> above to browse past runs.'
+          : 'Run <code class="inline">/codex-orchestrator</code> in chat to watch live subagent dialogue, thinking summaries, commands, and diffs here.';
       scrollEl.innerHTML =
         '<div class="empty-state">' +
-          '<div style="font-weight:600;font-size:14px;margin-bottom:6px;">Waiting for Codex Trace...</div>' +
-          '<div>Run <code class="inline">/codex-orchestrator</code> in chat to watch live subagent dialogue, thinking summaries, commands, and diffs here.</div>' +
+          '<div style="font-weight:600;font-size:14px;margin-bottom:6px;">' + esc(emptyTitle) + '</div>' +
+          '<div>' + emptyDesc + '</div>' +
         '</div>';
-      renderControlBar(null);
+      renderControlBar(null, roster);
       return;
     }
 
     const prevScrollTop = scrollEl.scrollTop;
-    scrollEl.innerHTML = conv.turns.map(renderTurn).join('');
+    const latestTurn = conv.turns[conv.turns.length - 1];
+    const bannerHtml = roster && roster.agents.length >= 2 ? renderAgentBanner(latestTurn, roster) : '';
+    scrollEl.innerHTML = bannerHtml + conv.turns.map(renderTurn).join('');
 
     if (state.isNearBottom) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
@@ -909,13 +1384,21 @@
       scrollEl.scrollTop = prevScrollTop;
     }
 
-    const activeOrLastTurn = conv.turns.find((t) => t.status === 'running') || conv.turns[conv.turns.length - 1];
-    renderControlBar(activeOrLastTurn);
+    const activeOrLastTurn = conv.turns.find((t) => t.status === 'running') || latestTurn;
+    renderControlBar(activeOrLastTurn, roster);
   }
 
-  function renderControlBar(turn) {
+  function renderControlBar(turn, roster = null) {
     const bar = document.getElementById('controlBar');
     if (!turn) {
+      if (state.viewTarget === 'overview' && roster?.batch) {
+        const b = roster.batch;
+        bar.innerHTML =
+          '<span style="font-size:12px;color:var(--text-secondary);">Team: <strong>' + esc(b.title) + '</strong> (' + (b.counts?.completed || 0) + '/' + (b.counts?.total || roster.agents.length) + ')</span>' +
+          '<div class="spacer"></div>' +
+          (b.status === 'running' ? '<button class="btn danger xs cancel-batch-btn" data-batch="' + esc(b.batch_id) + '">Cancel Team</button>' : '');
+        return;
+      }
       bar.innerHTML = '<span style="font-size:12px;color:var(--text-tertiary);">Ready</span>';
       return;
     }
@@ -947,10 +1430,15 @@
     document.getElementById('btnAutoFollow').classList.toggle('active', state.autoFollow);
     document.getElementById('btnGroupBatch').classList.toggle('active', state.groupByBatch);
     document.getElementById('btnGroupBatch').textContent = state.groupByBatch ? 'Team' : 'Flat';
-    document.getElementById('btnViewMode').textContent = state.viewMode === 'thread' ? 'Thread' : 'Single Turn';
-    document.getElementById('btnToggleThinking').textContent = state.thinkingDefaultOpen ? 'Thinking -' : 'Thinking +';
+    document.getElementById('btnViewMode').textContent = state.viewMode === 'thread' ? 'Thread' : 'Turn';
+    document.getElementById('btnToggleThinking').textContent = state.thinkingDefaultOpen ? 'Think -' : 'Think +';
     document.getElementById('sidebar').classList.toggle('collapsed', state.sidebarCollapsed);
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth < SIDEBAR_DRAWER_WIDTH;
+    document.getElementById('sidebarBackdrop').classList.toggle('open', isNarrow && !state.sidebarCollapsed);
+
+    renderScopeControls();
     renderThreadList();
+    renderTeamStrip();
     renderConversation();
   }
 
@@ -981,20 +1469,31 @@
     }
   }
 
+  function buildPollParams(sinceRev) {
+    return {
+      job_id: state.selectedJobId || undefined,
+      thread_id: state.selectedThreadId || undefined,
+      batch_id: state.selectedBatchId || undefined,
+      view_mode: state.viewMode,
+      scope: state.scope,
+      host_conversation_id:
+        state.scope === 'all'
+          ? (state.selectedConvFilter || undefined)
+          : (state.hostContextConvId || undefined),
+      current_conversation_id: state.activeConversation?.conversation_id || undefined,
+      since_rev: sinceRev,
+      wait_ms: sinceRev > 0 ? 2500 : 0,
+      include_threads: true,
+    };
+  }
+
   async function pollLoop() {
     if (state.pollRunning || state.destroyed) return;
     state.pollRunning = true;
     let backoffMs = 1000;
     while (!state.destroyed) {
       try {
-        const res = await callServerTool('codex_ui_poll_stream', {
-          job_id: state.selectedJobId || undefined,
-          thread_id: state.selectedThreadId || undefined,
-          view_mode: state.viewMode,
-          since_rev: state.serverRev,
-          wait_ms: 2500,
-          include_threads: true,
-        });
+        const res = await callServerTool('codex_ui_poll_stream', buildPollParams(state.serverRev));
         backoffMs = 1000;
         if (res && res.changed) {
           applyIncomingPayload(res);
@@ -1011,21 +1510,27 @@
 
   async function refreshNow() {
     try {
-      const res = await callServerTool('codex_ui_poll_stream', {
-        job_id: state.selectedJobId || undefined,
-        thread_id: state.selectedThreadId || undefined,
-        view_mode: state.viewMode,
-        since_rev: 0,
-        wait_ms: 0,
-        include_threads: true,
-      });
+      const res = await callServerTool('codex_ui_poll_stream', buildPollParams(0));
       applyIncomingPayload(res);
     } catch (err) {
       showToast('Refresh failed: ' + err.message);
     }
   }
 
-  // Register message listener BEFORE sending ui/initialize
+  function selectSubagent({ jobId, threadId = null, batchId = null, viewTarget = 'agent' }) {
+    state.selectedJobId = jobId || null;
+    state.selectedThreadId = threadId || null;
+    if (batchId !== undefined) state.selectedBatchId = batchId || null;
+    state.viewTarget = viewTarget;
+    state.userPinnedSelection = true;
+    state.isNearBottom = true;
+    if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_DRAWER_WIDTH) {
+      state.sidebarCollapsed = true;
+    }
+    renderAll();
+    void refreshNow();
+  }
+
   window.addEventListener('message', (event) => {
     const msg = event.data;
     if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
@@ -1059,6 +1564,8 @@
         const args = params.arguments || {};
         if (args.job_id) state.selectedJobId = args.job_id;
         if (args.thread_id) state.selectedThreadId = args.thread_id;
+        if (args.batch_id) state.selectedBatchId = args.batch_id;
+        if (args.host_conversation_id) state.hostContextConvId = args.host_conversation_id;
       } else if (msg.method === 'ui/notifications/tool-result') {
         applyIncomingPayload(unwrapToolResult(params), { fromToolResult: true });
       } else if (msg.method === 'ui/notifications/tool-cancelled') {
@@ -1066,11 +1573,44 @@
       } else if (msg.method === 'ui/notifications/host-context-changed') {
         state.hostContext = { ...state.hostContext, ...params };
         applyThemeAndVars(state.hostContext);
+        const nextHostConv =
+          state.hostContext?.conversationId ||
+          state.hostContext?.rootConversationId ||
+          state.hostContext?.sessionId ||
+          null;
+        if (nextHostConv && nextHostConv !== state.hostContextConvId) {
+          state.hostContextConvId = nextHostConv;
+          if (state.scope === 'current') {
+            resetSelectionForConversationSwitch();
+            void refreshNow();
+          }
+        }
       }
     }
   });
 
-  // Event delegation for UI interactions
+  document.getElementById('btnScopeCurrent').addEventListener('click', () => {
+    if (state.scope === 'current') return;
+    state.scope = 'current';
+    resetSelectionForConversationSwitch();
+    renderAll();
+    void refreshNow();
+  });
+
+  document.getElementById('btnScopeAll').addEventListener('click', () => {
+    if (state.scope === 'all') return;
+    state.scope = 'all';
+    state.userPinnedSelection = false;
+    renderAll();
+    void refreshNow();
+  });
+
+  document.getElementById('convFilterSelect').addEventListener('change', (e) => {
+    state.selectedConvFilter = e.target.value || '';
+    resetSelectionForConversationSwitch();
+    void refreshNow();
+  });
+
   document.getElementById('threadList').addEventListener('click', async (e) => {
     const cancelBatchBtn = e.target.closest('.cancel-batch-btn');
     if (cancelBatchBtn) {
@@ -1086,6 +1626,19 @@
       }
       return;
     }
+    const overviewBtn = e.target.closest('.overview-batch-btn');
+    if (overviewBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      state.selectedBatchId = overviewBtn.dataset.batch || null;
+      state.viewTarget = 'overview';
+      state.userPinnedSelection = true;
+      if (typeof window !== 'undefined' && window.innerWidth < SIDEBAR_DRAWER_WIDTH) {
+        state.sidebarCollapsed = true;
+      }
+      renderAll();
+      return;
+    }
     const batchHead = e.target.closest('.batch-head');
     if (batchHead) {
       const bid = batchHead.dataset.batch;
@@ -1096,10 +1649,43 @@
     }
     const btn = e.target.closest('.thread-item');
     if (!btn) return;
-    state.selectedJobId = btn.dataset.job || null;
-    state.selectedThreadId = btn.dataset.thread || null;
-    state.isNearBottom = true;
-    void refreshNow();
+    selectSubagent({
+      jobId: btn.dataset.job || null,
+      threadId: btn.dataset.thread || null,
+      batchId: btn.dataset.batch || null,
+      viewTarget: 'agent',
+    });
+  });
+
+  document.getElementById('teamStrip').addEventListener('click', async (e) => {
+    const cancelBatchBtn = e.target.closest('.cancel-batch-btn');
+    if (cancelBatchBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const bid = cancelBatchBtn.dataset.batch;
+      cancelBatchBtn.disabled = true;
+      try {
+        await callServerTool('codex_ui_control', { action: 'cancel_batch', batch_id: bid });
+        showToast('Team cancelled');
+      } catch (err) {
+        showToast('Cancel team failed: ' + err.message);
+      }
+      return;
+    }
+    const tab = e.target.closest('.agent-tab');
+    if (!tab) return;
+    if (tab.dataset.viewTarget === 'overview') {
+      state.viewTarget = 'overview';
+      state.userPinnedSelection = true;
+      renderAll();
+      return;
+    }
+    selectSubagent({
+      jobId: tab.dataset.job || null,
+      threadId: tab.dataset.thread || null,
+      batchId: tab.dataset.batch || state.selectedBatchId,
+      viewTarget: 'agent',
+    });
   });
 
   document.getElementById('btnGroupBatch').addEventListener('click', () => {
@@ -1107,22 +1693,39 @@
     renderAll();
   });
 
-  document.getElementById('narrowThreadSelect').addEventListener('change', (e) => {
-    const opt = e.target.selectedOptions[0];
-    if (!opt) return;
-    state.selectedJobId = opt.dataset.job || opt.value || null;
-    state.selectedThreadId = opt.value && opt.value !== opt.dataset.job ? opt.value : null;
-    state.isNearBottom = true;
-    void refreshNow();
+  document.getElementById('btnToggleSidebar').addEventListener('click', () => {
+    state.sidebarUserToggled = true;
+    state.sidebarCollapsed = !state.sidebarCollapsed;
+    renderAll();
   });
 
-  document.getElementById('btnToggleSidebar').addEventListener('click', () => {
-    state.sidebarCollapsed = !state.sidebarCollapsed;
+  document.getElementById('btnCloseSidebar').addEventListener('click', () => {
+    state.sidebarUserToggled = true;
+    state.sidebarCollapsed = true;
+    renderAll();
+  });
+
+  document.getElementById('sidebarBackdrop').addEventListener('click', () => {
+    state.sidebarUserToggled = true;
+    state.sidebarCollapsed = true;
+    renderAll();
+  });
+
+  let lastWindowWidth = typeof window !== 'undefined' ? window.innerWidth : 1024;
+  window.addEventListener('resize', () => {
+    const w = window.innerWidth;
+    if (!state.sidebarUserToggled) {
+      state.sidebarCollapsed = w < SIDEBAR_AUTO_COLLAPSE_WIDTH;
+    } else if (lastWindowWidth >= SIDEBAR_DRAWER_WIDTH && w < SIDEBAR_DRAWER_WIDTH && !state.sidebarCollapsed) {
+      state.sidebarCollapsed = true;
+    }
+    lastWindowWidth = w;
     renderAll();
   });
 
   document.getElementById('btnAutoFollow').addEventListener('click', () => {
     state.autoFollow = !state.autoFollow;
+    if (state.autoFollow) state.userPinnedSelection = false;
     renderAll();
   });
 
@@ -1178,6 +1781,37 @@
   });
 
   document.body.addEventListener('click', async (e) => {
+    if (e.target.id === 'btnBackOverview') {
+      state.viewTarget = 'overview';
+      state.userPinnedSelection = true;
+      renderAll();
+      return;
+    }
+    const jumpEl = e.target.closest('.jump-agent-btn, .open-agent-btn');
+    if (jumpEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      selectSubagent({
+        jobId: jumpEl.dataset.job || null,
+        threadId: jumpEl.dataset.thread || null,
+        batchId: jumpEl.dataset.batch || state.selectedBatchId,
+        viewTarget: 'agent',
+      });
+      return;
+    }
+    const cancelAgentBtn = e.target.closest('.cancel-agent-btn');
+    if (cancelAgentBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelAgentBtn.disabled = true;
+      try {
+        await callServerTool('codex_ui_control', { action: 'cancel', job_id: cancelAgentBtn.dataset.job });
+        showToast('Subagent cancelled');
+      } catch (err) {
+        showToast('Cancel failed: ' + err.message);
+      }
+      return;
+    }
     const quoteEl = e.target.closest('.quote-btn');
     if (quoteEl) {
       e.preventDefault();
@@ -1188,18 +1822,30 @@
     const fileEl = e.target.closest('.open-file-btn');
     if (fileEl) {
       e.preventDefault();
+      e.stopPropagation();
       await openFileInAuxPane(fileEl.dataset.uri, fileEl.dataset.path);
       return;
     }
     const detailEl = e.target.closest('.load-detail-btn');
     if (detailEl) {
       e.preventDefault();
+      e.stopPropagation();
       await openDetailModal(
         detailEl.dataset.job,
         detailEl.dataset.kind,
         detailEl.dataset.title,
         detailEl.dataset.seq ? Number(detailEl.dataset.seq) : undefined,
       );
+      return;
+    }
+    const agentCard = e.target.closest('.agent-card');
+    if (agentCard) {
+      selectSubagent({
+        jobId: agentCard.dataset.job || null,
+        threadId: agentCard.dataset.thread || null,
+        batchId: agentCard.dataset.batch || state.selectedBatchId,
+        viewTarget: 'agent',
+      });
       return;
     }
     if (e.target.id === 'btnSteer') {
@@ -1259,12 +1905,24 @@
   async function init() {
     try {
       const res = await sendRpc('ui/initialize', {
-        appInfo: { name: 'codex-orchestrator-inspector', version: '0.4.0' },
+        appInfo: { name: 'codex-orchestrator-inspector', version: '0.5.0' },
         appCapabilities: {},
         protocolVersion: '2026-01-26',
       }, 10000);
       state.hostCapabilities = res?.hostCapabilities || {};
       state.hostContext = res?.hostContext || {};
+      state.isGlobalSurface = !state.hostCapabilities?.message && !state.hostCapabilities?.updateModelContext;
+      state.hostContextConvId =
+        state.hostContext?.conversationId ||
+        state.hostContext?.rootConversationId ||
+        state.hostContext?.sessionId ||
+        null;
+      state.scope = state.isGlobalSurface ? 'all' : 'current';
+      if (!state.sidebarUserToggled && typeof window !== 'undefined') {
+        state.sidebarCollapsed = window.innerWidth < SIDEBAR_AUTO_COLLAPSE_WIDTH;
+      }
+      state.initialized = true;
+
       applyThemeAndVars(state.hostContext);
       postToHost({ jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} });
 
@@ -1277,6 +1935,14 @@
           });
         });
         ro.observe(document.body);
+      }
+
+      if (state.pendingToolResult) {
+        const pending = state.pendingToolResult;
+        state.pendingToolResult = null;
+        if (!pending.scope || pending.scope === state.scope) {
+          applyIncomingPayload(pending, { fromToolResult: true });
+        }
       }
 
       await refreshNow();

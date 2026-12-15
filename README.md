@@ -5,7 +5,7 @@ Zero-dependency **Node.js 22 ESM** MCP Server and Google Antigravity Plugin that
 ## Key Features
 
 - **Single-Turn Opt-In (`/codex-orchestrator`)**: Strictly non-sticky (`disable-model-invocation: true`). Codex is only invoked on turns where you explicitly trigger `/codex-orchestrator` (or ask for Codex), leaving normal Antigravity turns untouched.
-- **Hard Delegation Guard Hook (`hooks.json`)**: Native Antigravity lifecycle hooks (`PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) hard-block pre-dispatch local writes/script authoring, cap local orientation (`<= 2` rounds / `<= 4` calls) and pre-dispatch raw image reads (`<= 2`) on `/codex-orchestrator` turns, prevent local duplicate work during async `wait_seconds: 0` jobs, and require a Codex MCP call before `Stop`.
+- **Hard Delegation Guard Hook (`hooks.json`)**: Native Antigravity lifecycle hooks (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`) automatically inject `host_conversation_id` for per-conversation scoping, hard-block pre-dispatch local writes/script authoring, cap local orientation (`<= 2` rounds / `<= 4` calls) and pre-dispatch raw image reads (`<= 2`) on `/codex-orchestrator` turns, prevent local duplicate work during async `wait_seconds: 0` jobs, and require a Codex MCP call before `Stop`.
 - **Codex-First Multimodal/Contact-Sheet Workflow**: All scripting, document/binary parsing, and data/code audits run inside `codex_run` first; Codex outputs at most 1–2 downscaled (`<= 1600px`) labeled composite contact-sheet PNGs for Antigravity's visual review.
 - **Lean Subagent Mode (`lean_mode: true` by default)**: Dynamically mirrors only your active provider/model/auth/catalog configuration from `CODEX_HOME` (or `~/.codex`, following Codex Desktop, CC-Switch, or Magpie) into an isolated `lean-codex-home`, stripping unrelated skills, plugins, MCP servers, `notify` hooks, and `AGENTS.md` without touching your original config.
 - **Workspace Alignment (`roots/list` + Strict `cwd`)**: Supports MCP `roots/list` auto-discovery and rejects ambiguous relative paths when no workspace root is known, ensuring Codex always runs inside Antigravity's active workspace.
@@ -15,7 +15,7 @@ Zero-dependency **Node.js 22 ESM** MCP Server and Google Antigravity Plugin that
   - `app-server`: `codex app-server --stdio` JSON-RPC supporting live mid-turn `steer`, `interrupt`, and `compact`.
 - **Context Pressure Guard**: Tracks turn/cumulative token usage, cache-hit ratios, and main-context compression savings, emitting `pressure_level` (`low` | `medium` | `high`) and a `handover_seed` when thread rotation is advised.
 - **Non-Black-Box Traceability**: Every run persists `prompt.md`, `raw_events.jsonl`, `timeline.jsonl`, `trace.md`, `handback.json`, `changes.patch`, and `stderr.log`, searchable across restarts via `codex_trace` and MCP Resources (`codex://runs`).
-- **Live Conversation & Thinking Inspector (MCP App)**: Open **Codex Trace** from Antigravity's side pane (`+` menu) or **Codex Runs** from the left sidebar (or call `codex_open_inspector`) to watch live subagent dialogue, thinking summaries (`reasoning_summary: "detailed"` by default; token-level streaming with `backend: "app-server"`), tool calls, clickable file changes, git diffs, and live `steer` / `interrupt` / `compact` controls.
+- **Live Conversation & Thinking Inspector (MCP App)**: Open **Codex Trace** from Antigravity's side pane (`+` menu) or **Codex Runs** from the left sidebar (or call `codex_open_inspector`) to watch live subagent dialogue, thinking summaries (`reasoning_summary: "detailed"` by default; token-level streaming with `backend: "app-server"`), tool calls, clickable file changes, git diffs, and live `steer` / `interrupt` / `compact` controls. Features per-conversation isolation (**Current Chat** / **All Chats** switcher with live chat-switch detection), a **Multi-Subagent Team Strip & Overview Grid**, and a responsive narrow-pane drawer.
 
 ## Requirements
 
@@ -54,6 +54,7 @@ node scripts/install-plugin.mjs --mode copy
 - `CODEX_BIN`: Override Codex CLI binary or launcher script path.
 - `CODEX_MCP_SOURCE_HOME`: Explicitly override source `CODEX_HOME` for Lean Mode syncing.
 - `CODEX_MCP_STATE_DIR`: Override trace & worktree state directory (default: `~/.gemini/antigravity/codex-orchestrator-state`).
+- `CODEX_MCP_ANNOTATIONS_DIR`: Optional override for the host `.pbtxt` annotations directory used for active-conversation tracking (or `'none'` to disable).
 - `CODEX_MCP_LEAN_MODE`: Set `'false'` to disable Lean Mode by default.
 - `CODEX_MCP_WINDOWS_SANDBOX`: Windows Lean Mode `[windows].sandbox` setting (`'unelevated'` default on Windows, or `'elevated'` / `'preserve'` / `'off'`).
 - `CODEX_MCP_BACKEND`: Default backend (`'exec'` or `'app-server'`).
