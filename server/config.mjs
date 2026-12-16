@@ -24,6 +24,15 @@ export function getConfig() {
   const maxQueueSizeRaw = parseIntEnv('CODEX_MCP_MAX_QUEUE_SIZE', 32);
   const spawnStaggerMsRaw = parseIntEnv('CODEX_MCP_SPAWN_STAGGER_MS', 200);
   const defaultWaitRaw = parseIntEnv('CODEX_MCP_DEFAULT_WAIT_SECONDS', 240);
+  const rawGateMode = String(process.env.CODEX_MCP_REVIEW_GATE ?? 'lean').trim().toLowerCase();
+  const reviewGateMode = ['off', 'lean', 'strict'].includes(rawGateMode) ? rawGateMode : 'lean';
+  const inlineDiffMaxLinesRaw = parseIntEnv('CODEX_MCP_INLINE_DIFF_MAX_LINES', 120);
+  const inlineDiffMaxBytesRaw = parseIntEnv('CODEX_MCP_INLINE_DIFF_MAX_BYTES', 6144);
+  const batchInlineDiffMaxBytesRaw = parseIntEnv('CODEX_MCP_BATCH_INLINE_DIFF_MAX_BYTES', 12288);
+  const singleWorkerWorktree =
+    reviewGateMode !== 'off'
+      ? process.env.CODEX_MCP_SINGLE_WORKER_WORKTREE !== 'false'
+      : process.env.CODEX_MCP_SINGLE_WORKER_WORKTREE === 'true';
 
   return {
     codexBin: process.env.CODEX_BIN || null,
@@ -38,6 +47,7 @@ export function getConfig() {
     defaultSandbox: process.env.CODEX_MCP_DEFAULT_SANDBOX || 'workspace-write',
     defaultLeanMode: process.env.CODEX_MCP_LEAN_MODE !== 'false',
     defaultBackend: process.env.CODEX_MCP_BACKEND || 'exec',
+    fastFailNonRetryable: process.env.CODEX_MCP_FAST_FAIL_NON_RETRYABLE !== 'false',
     defaultReasoningSummary: (process.env.CODEX_MCP_REASONING_SUMMARY ?? 'detailed').trim(),
     showRawReasoning:
       process.env.CODEX_MCP_SHOW_RAW_REASONING === '1' ||
@@ -51,6 +61,11 @@ export function getConfig() {
     highInputTokens: parseIntEnv('CODEX_MCP_HIGH_INPUT_TOKENS', 120000),
     warnTurns: parseIntEnv('CODEX_MCP_WARN_TURNS', 3),
     highTurns: parseIntEnv('CODEX_MCP_HIGH_TURNS', 5),
+    reviewGateMode,
+    inlineDiffMaxLines: inlineDiffMaxLinesRaw >= 0 ? inlineDiffMaxLinesRaw : 120,
+    inlineDiffMaxBytes: inlineDiffMaxBytesRaw >= 0 ? inlineDiffMaxBytesRaw : 6144,
+    batchInlineDiffMaxBytes: batchInlineDiffMaxBytesRaw >= 0 ? batchInlineDiffMaxBytesRaw : 12288,
+    singleWorkerWorktree,
     handbackSchemaPath: DEFAULT_HANDBACK_SCHEMA_PATH,
   };
 }

@@ -1,7 +1,7 @@
 {
   "name": "codex-orchestrator",
   "displayName": "Codex Orchestrator",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Invoke Codex CLI as an orchestrated multi-agent team (codex_batch, codex_integrate, role presets, dual-pool FIFO scheduler) with Lean Mode, worktree isolation, live steering, and full searchable execution traces.",
   "author": {
     "name": "LLK-LL",

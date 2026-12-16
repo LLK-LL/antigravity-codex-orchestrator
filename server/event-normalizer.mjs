@@ -10,6 +10,81 @@ export function truncateText(value, maxLen = 600) {
   return `${value.slice(0, maxLen)}... [truncated ${value.length - maxLen} chars]`;
 }
 
+const TERMINAL_ERROR_RULES = [
+  {
+    category: 'policy_refusal',
+    pattern:
+      /safety[\s_-]*filter|\bcyber_policy\b|flagged for possible cybersecurity risk|refused this request|\bcontent_policy_violation\b|apply for Daybreak access|violat(?:es|ing)\s+(?:our\s+)?(?:usage|content|safety)\s+polic/i,
+    hint: 'Upstream safety/policy filter refused the request (likely false positive). Rephrase prompt/context with neutral engineering wording and retry in a fresh run.',
+  },
+  {
+    category: 'auth_error',
+    pattern:
+      /\binvalid_api_key\b|incorrect api key|\bauthentication_error\b|401 unauthorized|token.*expired.*re-?login/i,
+    hint: 'Upstream authentication failed. Check Codex CLI login/credentials before retrying.',
+  },
+  {
+    category: 'quota_exhausted',
+    pattern: /\binsufficient_quota\b|\bbilling_hard_limit_reached\b|exceeded your current quota/i,
+    hint: 'Upstream quota or billing limit exhausted. Report to user instead of retrying.',
+  },
+  {
+    category: 'invalid_model',
+    pattern: /\bmodel_not_found\b|the model [`'"]?[^`'"]+[`'"]? does not exist/i,
+    hint: 'Requested model is unavailable on the configured provider.',
+  },
+];
+
+export function extractErrorMessage(rawObj) {
+  if (!rawObj || typeof rawObj !== 'object') return null;
+  let msg = '';
+  if (rawObj.type === 'error' || rawObj.type === 'turn.failed') {
+    msg = rawObj.error?.message || rawObj.message || '';
+  } else if (rawObj.type === 'item.completed' && rawObj.item?.type === 'error') {
+    msg = rawObj.item.message || rawObj.item.error?.message || '';
+  } else if (rawObj.method === 'error') {
+    msg = rawObj.params?.error?.message || rawObj.params?.message || '';
+  } else if (
+    rawObj.method === 'turn/completed' &&
+    (rawObj.params?.turn?.status === 'failed' || rawObj.params?.turn?.error)
+  ) {
+    msg = rawObj.params?.turn?.error?.message || '';
+  }
+  const trimmed = typeof msg === 'string' ? msg.trim() : '';
+  return trimmed || null;
+}
+
+export function classifyTerminalError(message) {
+  if (typeof message !== 'string' || !message.trim()) return null;
+  for (const rule of TERMINAL_ERROR_RULES) {
+    if (rule.pattern.test(message)) {
+      return {
+        category: rule.category,
+        fastFail: true,
+        hint: rule.hint,
+      };
+    }
+  }
+  return null;
+}
+
+export function classifyErrorCategory(message) {
+  if (typeof message !== 'string' || !message.trim()) return null;
+  const terminal = classifyTerminalError(message);
+  if (terminal) return terminal.category;
+  if (/\b429\b|rate[\s_-]*limit|too many requests/i.test(message)) {
+    return 'rate_limit';
+  }
+  if (
+    /stream disconnected|econnreset|etimedout|econnrefused|\b502\b|\b503\b|\b504\b|network error|socket hang up/i.test(
+      message,
+    )
+  ) {
+    return 'transient_network';
+  }
+  return 'runtime_error';
+}
+
 function normalizeFileChanges(item) {
   const rawList = item.changes || item.files || [];
   if (!Array.isArray(rawList)) return [];
@@ -182,6 +257,18 @@ function normalizeItemPayload(rawType, phase, item) {
       target_thread_id: targetThreadId,
       prompt_excerpt: promptExcerpt,
       summary: `Subagent [${tool} ${status}]: ${truncateText(item.prompt || item.message || targetThreadId || '', 180)}`,
+    };
+  }
+
+  if (itemType === 'error') {
+    const message = item.message || item.error?.message || JSON.stringify(item);
+    return {
+      category: 'error',
+      phase: 'failed',
+      item_id: itemId,
+      raw_type: `${rawType}:${itemType}`,
+      summary: `Error: ${truncateText(message, 400)}`,
+      detail: truncateText(message, 1200),
     };
   }
 

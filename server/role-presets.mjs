@@ -76,7 +76,7 @@ export function resolveRoleConfig(
   role,
   params = {},
   config = {},
-  { isParallelWriteBatch = false, isGitRepo = false } = {},
+  { isParallelWriteBatch = false, preferWorktree = false, isGitRepo = false } = {},
 ) {
   const rawRole = role === undefined || role === null || String(role).trim() === ''
     ? 'worker'
@@ -95,7 +95,7 @@ export function resolveRoleConfig(
     workspace_mode = 'inherit';
   } else if (params.workspace_mode) {
     workspace_mode = params.workspace_mode;
-  } else if (preset.autoWorktree !== false && isParallelWriteBatch && isGitRepo) {
+  } else if (preset.autoWorktree !== false && isGitRepo && (isParallelWriteBatch || preferWorktree)) {
     workspace_mode = 'worktree';
   } else {
     workspace_mode = 'inherit';

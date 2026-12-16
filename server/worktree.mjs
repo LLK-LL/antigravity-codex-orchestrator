@@ -95,7 +95,24 @@ export async function inspectRepo(cwd, { includeStatus = true } = {}) {
   }
 }
 
-export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEAD', baseMode = 'head' }) {
+export async function createDirtyTrackedSnapshot(repoRoot) {
+  try {
+    const { stdout: stashOut } = await runGit(['stash', 'create'], repoRoot);
+    const sha = stashOut.trim();
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function createWorktree({
+  repoRoot,
+  stateDir,
+  jobId,
+  baseRef = 'HEAD',
+  baseMode = 'head',
+  precomputedDirtySnapshot = null,
+}) {
   const worktreesRoot = path.join(stateDir, 'worktrees');
   fs.mkdirSync(worktreesRoot, { recursive: true });
   const worktreePath = path.join(worktreesRoot, jobId);
@@ -106,16 +123,14 @@ export async function createWorktree({ repoRoot, stateDir, jobId, baseRef = 'HEA
   let effectiveBaseMode = baseMode === 'dirty_tracked' ? 'dirty_tracked' : 'head';
 
   if (effectiveBaseMode === 'dirty_tracked' && effectiveBaseRef === 'HEAD') {
-    try {
-      const { stdout: stashOut } = await runGit(['stash', 'create'], repoRoot);
-      const sha = stashOut.trim();
-      if (sha) {
-        effectiveBaseRef = sha;
-        dirtySnapshotCommit = sha;
-      } else {
-        effectiveBaseMode = 'head';
-      }
-    } catch {
+    const sha =
+      typeof precomputedDirtySnapshot === 'string' && precomputedDirtySnapshot.trim()
+        ? precomputedDirtySnapshot.trim()
+        : await createDirtyTrackedSnapshot(repoRoot);
+    if (sha) {
+      effectiveBaseRef = sha;
+      dirtySnapshotCommit = sha;
+    } else {
       effectiveBaseMode = 'head';
     }
   }

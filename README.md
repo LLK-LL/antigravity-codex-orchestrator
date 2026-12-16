@@ -9,6 +9,7 @@ Zero-dependency **Node.js 22 ESM** MCP Server and Google Antigravity Plugin that
 - **Codex-First Multimodal/Contact-Sheet Workflow**: All scripting, document/binary parsing, and data/code audits run inside `codex_run` first; Codex outputs at most 1–2 downscaled (`<= 1600px`) labeled composite contact-sheet PNGs for Antigravity's visual review.
 - **Lean Subagent Mode (`lean_mode: true` by default)**: Dynamically mirrors only your active provider/model/auth/catalog configuration from `CODEX_HOME` (or `~/.codex`, following Codex Desktop, CC-Switch, or Magpie) into an isolated `lean-codex-home`, stripping unrelated skills, plugins, MCP servers, `notify` hooks, and `AGENTS.md` without touching your original config.
 - **Workspace Alignment (`roots/list` + Strict `cwd`)**: Supports MCP `roots/list` auto-discovery and rejects ambiguous relative paths when no workspace root is known, ensuring Codex always runs inside Antigravity's active workspace.
+- **Lightweight Core-Algorithm Review Gate (`v0.6.0`)**: Single write `worker`s default to `worktree` isolation; small diffs (`<= 120` lines / `6 KB`, `<= 12 KB` per batch) are inlined as `diff_preview` with 0-token `host_audit` checks (`unexecuted_verification`, `stale_verification`, `test_or_tolerance_tampered`, `silent_fallback_added`, `out_of_scope_edits`). `codex_integrate` / `codex_manage(action="apply")` require diff inspection + a concise `review_note`, and a bounded `Stop` hook (`blockCap = 1`) prevents dangling worktrees or uninspected diffs.
 - **Git Worktree Isolation & Dirty-Repo Snapshot**: Run parallel slices in isolated worktrees (`workspace_mode: "worktree"`), inspect diffs, detect `out_of_scope_edits` against `owned_paths`/`readonly_paths`, and cleanly `apply` or `cleanup`. Dirty-repo baseline snapshots prevent pre-existing untracked/modified files from triggering false positives.
 - **Dual Backends (`exec` + `app-server`)**:
   - `exec` (default): `codex exec`, `exec resume`, `exec fork`, `exec review` with `--output-schema` strict structured handbacks.
@@ -72,6 +73,11 @@ node scripts/install-plugin.mjs --mode copy
 - `CODEX_ORCHESTRATOR_MAX_ORIENTATION_CALLS`: Max pre-dispatch local orientation tool calls (default `4`).
 - `CODEX_ORCHESTRATOR_MAX_PRE_IMAGES`: Max raw image reads before dispatching Codex (default `2`).
 - `CODEX_ORCHESTRATOR_MAX_POST_IMAGES`: Max image reads after dispatching Codex (default `4`).
+- `CODEX_MCP_REVIEW_GATE`: Review gate mode (`'lean'` default | `'strict'` requiring independent reviewer | `'off'`).
+- `CODEX_MCP_SINGLE_WORKER_WORKTREE`: Isolate single write workers in worktree (`'true'` default when gate enabled).
+- `CODEX_MCP_INLINE_DIFF_MAX_LINES` / `CODEX_MCP_INLINE_DIFF_MAX_BYTES` / `CODEX_MCP_BATCH_INLINE_DIFF_MAX_BYTES`: Micro-diff inline caps (defaults `120` lines, `6144` bytes, `12288` bytes/batch).
+- `CODEX_ORCHESTRATOR_STOP_BLOCK_CAP`: Max `Stop` review-gate blocks per turn (default `1`).
+- `CODEX_ORCHESTRATOR_HUMAN_APPROVE_INTEGRATE`: Set `'1'` to trigger `force_ask` confirmation before applying patches to main workspace.
 
 ## Testing & Benchmark
 

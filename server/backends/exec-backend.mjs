@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import { CodexBackend } from './base.mjs';
 import { prepareCodexSpawn } from '../config.mjs';
+import {
+  classifyErrorCategory,
+  classifyTerminalError,
+  extractErrorMessage,
+  truncateText,
+} from '../event-normalizer.mjs';
 
 export function killProcessTree(child) {
   if (!child || !child.pid) return;
@@ -31,7 +37,11 @@ export function killProcessTree(child) {
   timer.unref();
 }
 
-export function parseHandbackFallback(lastMsgPath, lastAgentText, exitCode, cancelled) {
+export function parseHandbackFallback(lastMsgPath, lastAgentText, exitCode, cancelled, options = {}) {
+  const { lastError = null, errorCategory = null, fastFailed = false } = options || {};
+  const cleanedError = typeof lastError === 'string' && lastError.trim() ? lastError.trim() : null;
+  const resolvedCategory = errorCategory || (cleanedError ? classifyErrorCategory(cleanedError) : null);
+
   let rawText = '';
   if (lastMsgPath && fs.existsSync(lastMsgPath)) {
     try {
@@ -48,6 +58,20 @@ export function parseHandbackFallback(lastMsgPath, lastAgentText, exitCode, canc
     try {
       const parsed = JSON.parse(rawText);
       if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string') {
+        if (cleanedError) {
+          if (parsed.status === 'completed' && (exitCode !== 0 || fastFailed)) {
+            parsed.status = 'failed';
+            parsed.error = truncateText(cleanedError, 1200);
+            if (resolvedCategory) parsed.error_category = resolvedCategory;
+            if (fastFailed) parsed.fast_failed = true;
+            const tag = `[${fastFailed ? 'FAST-FAILED' : 'FAILED'}${resolvedCategory ? ` (${resolvedCategory})` : ''}]`;
+            parsed.summary = `${tag} ${truncateText(cleanedError, 400)}\n\n${parsed.summary || ''}`.trim();
+          } else if (parsed.status !== 'completed') {
+            if (!parsed.error) parsed.error = truncateText(cleanedError, 1200);
+            if (resolvedCategory && !parsed.error_category) parsed.error_category = resolvedCategory;
+            if (fastFailed && !parsed.fast_failed) parsed.fast_failed = true;
+          }
+        }
         return parsed;
       }
     } catch {
@@ -55,9 +79,35 @@ export function parseHandbackFallback(lastMsgPath, lastAgentText, exitCode, canc
     }
   }
 
+  const status = cancelled && !fastFailed ? 'blocked' : exitCode === 0 && !fastFailed ? 'completed' : 'failed';
+  let summary = '';
+  if (status === 'completed') {
+    summary = rawText || `Codex exited with code ${exitCode}.`;
+  } else if (cleanedError) {
+    const tag = fastFailed
+      ? `[FAST-FAILED${resolvedCategory ? ` (${resolvedCategory})` : ''}]`
+      : cancelled
+        ? `[CANCELLED after error${resolvedCategory ? ` (${resolvedCategory})` : ''}]`
+        : `[FAILED (exit=${exitCode}${resolvedCategory ? `, ${resolvedCategory}` : ''})]`;
+    summary = rawText
+      ? `${tag} ${truncateText(cleanedError, 500)}\n\nLast intermediate progress before failure: ${truncateText(rawText, 600)}`
+      : `${tag} ${truncateText(cleanedError, 800)}`;
+  } else if (cancelled) {
+    summary = rawText
+      ? `[CANCELLED] Execution cancelled by orchestrator.\n\nLast intermediate progress: ${truncateText(rawText, 600)}`
+      : 'Execution cancelled by orchestrator.';
+  } else {
+    summary = rawText
+      ? `[FAILED (exit=${exitCode})] Codex exited abnormally before producing a structured handback.\n\nLast intermediate progress: ${truncateText(rawText, 600)}`
+      : `Codex exited with code ${exitCode}.`;
+  }
+
   return {
-    status: cancelled ? 'blocked' : exitCode === 0 ? 'completed' : 'failed',
-    summary: rawText || (cancelled ? 'Execution cancelled by orchestrator.' : `Codex exited with code ${exitCode}.`),
+    status,
+    summary,
+    ...(cleanedError ? { error: truncateText(cleanedError, 1200) } : {}),
+    ...(resolvedCategory ? { error_category: resolvedCategory } : {}),
+    ...(fastFailed ? { fast_failed: true } : {}),
     completed_steps: [],
     remaining_steps: [],
     files_changed: [],
@@ -86,13 +136,48 @@ export function buildScopedReviewPrompt({ target = 'uncommitted', baseBranch = n
   return `Review all uncommitted changes (staged, unstaged, and untracked files) in this repository.\n\nCustom review instructions:\n${trimmed}`;
 }
 
+export function appendGitSafeDirectoriesEnv(env = {}, dirs = [], platform = process.platform) {
+  const nextEnv = { ...env };
+  const rawDirs = Array.isArray(dirs) ? dirs : [];
+  if (rawDirs.length === 0) return nextEnv;
+
+  const parsedCount = Number.parseInt(String(nextEnv.GIT_CONFIG_COUNT ?? '0'), 10);
+  let idx = Number.isFinite(parsedCount) && parsedCount > 0 ? parsedCount : 0;
+
+  const seen = new Set();
+  for (let i = 0; i < idx; i += 1) {
+    if (String(nextEnv[`GIT_CONFIG_KEY_${i}`] || '').trim().toLowerCase() === 'safe.directory') {
+      const existingVal = String(nextEnv[`GIT_CONFIG_VALUE_${i}`] || '').trim().replace(/\\/g, '/');
+      if (existingVal) {
+        seen.add(platform === 'win32' ? existingVal.toLowerCase() : existingVal);
+      }
+    }
+  }
+
+  for (const dir of rawDirs) {
+    const posix = String(dir || '').trim().replace(/\\/g, '/');
+    if (!posix) continue;
+    const dedupeKey = platform === 'win32' ? posix.toLowerCase() : posix;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    nextEnv[`GIT_CONFIG_KEY_${idx}`] = 'safe.directory';
+    nextEnv[`GIT_CONFIG_VALUE_${idx}`] = posix;
+    idx += 1;
+  }
+
+  if (idx > 0) {
+    nextEnv.GIT_CONFIG_COUNT = String(idx);
+  }
+  return nextEnv;
+}
+
 export class ExecBackend extends CodexBackend {
   constructor(config = {}) {
     super();
     this.config = config;
   }
 
-  _spawnCodex({ args, cwd, promptText, lastMessagePath, leanMode, stateDir, skipLeanSync = false, callbacks }) {
+  _spawnCodex({ args, cwd, promptText, lastMessagePath, leanMode, stateDir, skipLeanSync = false, safeDirectories = [], callbacks }) {
     const prepared = prepareCodexSpawn({
       explicitBin: this.config.codexBin,
       leanMode: leanMode ?? this.config.defaultLeanMode ?? true,
@@ -100,18 +185,42 @@ export class ExecBackend extends CodexBackend {
       skipLeanSync,
     });
     const fullArgs = [...prepared.prefixArgs, ...args];
+    const spawnEnv =
+      process.platform === 'win32' && Array.isArray(safeDirectories) && safeDirectories.length > 0
+        ? appendGitSafeDirectoriesEnv(prepared.env, safeDirectories)
+        : prepared.env;
 
     const child = spawn(prepared.command, fullArgs, {
       cwd,
-      env: prepared.env,
+      env: spawnEnv,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
     let stdoutBuffer = '';
     let lastAgentText = '';
+    let lastErrorMessage = null;
+    let fastFailed = false;
+    let fastFailInfo = null;
     let cancelled = false;
     let settled = false;
+    const fastFailEnabled = this.config.fastFailNonRetryable !== false;
+
+    const maybeTriggerFastFail = (errMsg) => {
+      if (!fastFailEnabled || fastFailed || cancelled || !errMsg) return;
+      const term = classifyTerminalError(errMsg);
+      if (!term?.fastFail) return;
+      fastFailed = true;
+      fastFailInfo = { ...term, message: errMsg };
+      const ffEvent = {
+        type: 'error',
+        error_category: term.category,
+        fast_fail: true,
+        message: `[codex-orchestrator fast-fail: ${term.category}] Aborted non-retryable upstream error immediately: ${truncateText(errMsg, 600)}`,
+      };
+      callbacks?.onEvent?.(JSON.stringify(ffEvent), ffEvent);
+      killProcessTree(child);
+    };
 
     const processLine = (line) => {
       const trimmed = line.trim();
@@ -132,6 +241,12 @@ export class ExecBackend extends CodexBackend {
       }
 
       callbacks?.onEvent?.(trimmed, parsedObj);
+
+      const errMsg = extractErrorMessage(parsedObj);
+      if (errMsg) {
+        lastErrorMessage = errMsg;
+        maybeTriggerFastFail(errMsg);
+      }
     };
 
     child.stdout.setEncoding('utf8');
@@ -148,6 +263,13 @@ export class ExecBackend extends CodexBackend {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
       callbacks?.onStderr?.(chunk);
+      if (!fastFailed && !cancelled && classifyTerminalError(chunk)) {
+        const trimmedErr = String(chunk).trim();
+        if (!lastErrorMessage && trimmedErr) {
+          lastErrorMessage = trimmedErr;
+        }
+        maybeTriggerFastFail(trimmedErr);
+      }
     });
 
     if (promptText !== null && promptText !== undefined) {
@@ -170,13 +292,24 @@ export class ExecBackend extends CodexBackend {
           stdoutBuffer = '';
         }
 
-        const exitCode = code ?? (cancelled ? 130 : 1);
-        const handback = parseHandbackFallback(lastMessagePath, lastAgentText, exitCode, cancelled);
+        const effectiveCancelled = !fastFailed && cancelled;
+        const exitCode = fastFailed ? 1 : (code ?? (effectiveCancelled ? 130 : 1));
+        const effectiveError = fastFailInfo?.message || lastErrorMessage || null;
+        const effectiveCategory =
+          fastFailInfo?.category || (effectiveError && exitCode !== 0 ? classifyErrorCategory(effectiveError) : null);
+        const handback = parseHandbackFallback(lastMessagePath, lastAgentText, exitCode, effectiveCancelled, {
+          lastError: effectiveError,
+          errorCategory: effectiveCategory,
+          fastFailed,
+        });
 
         resolve({
           exitCode,
           signal,
-          cancelled,
+          cancelled: effectiveCancelled,
+          fastFailed,
+          errorCategory: effectiveCategory,
+          lastError: effectiveError,
           handback,
           lastAgentText,
           leanInfo: prepared.leanInfo,
@@ -189,7 +322,9 @@ export class ExecBackend extends CodexBackend {
       promise,
       leanInfo: prepared.leanInfo,
       cancel: () => {
-        cancelled = true;
+        if (!fastFailed) {
+          cancelled = true;
+        }
         killProcessTree(child);
       },
     };
@@ -285,6 +420,7 @@ export class ExecBackend extends CodexBackend {
       showRawReasoning,
       internalMultiAgent,
       skipLeanSync,
+      safeDirectories = [],
       extraConfig,
     } = spec;
 
@@ -318,6 +454,7 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       skipLeanSync,
+      safeDirectories,
       callbacks,
     });
   }
@@ -341,6 +478,7 @@ export class ExecBackend extends CodexBackend {
       showRawReasoning,
       internalMultiAgent,
       skipLeanSync,
+      safeDirectories = [],
       extraConfig,
     } = spec;
 
@@ -367,6 +505,7 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       skipLeanSync,
+      safeDirectories,
       callbacks,
     });
   }
@@ -390,6 +529,7 @@ export class ExecBackend extends CodexBackend {
       showRawReasoning,
       internalMultiAgent,
       skipLeanSync,
+      safeDirectories = [],
       extraConfig,
     } = spec;
 
@@ -416,6 +556,7 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       skipLeanSync,
+      safeDirectories,
       callbacks,
     });
   }
@@ -440,6 +581,7 @@ export class ExecBackend extends CodexBackend {
       showRawReasoning,
       internalMultiAgent,
       skipLeanSync,
+      safeDirectories = [],
       extraConfig,
     } = spec;
 
@@ -482,6 +624,7 @@ export class ExecBackend extends CodexBackend {
       leanMode,
       stateDir,
       skipLeanSync,
+      safeDirectories,
       callbacks,
     });
   }

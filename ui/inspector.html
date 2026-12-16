@@ -1335,7 +1335,7 @@
       quoteBtn('Handback summary', hb.summary || '');
 
     return '<div class="card handback">' +
-      '<div class="card-head"><span>Structured Handback</span><span class="badge ' + statusBadgeClass(hb.status) + '">' + esc(hb.status) + '</span><span class="spacer"></span>' + actions + '</div>' +
+      '<div class="card-head"><span>Structured Handback</span><span class="badge ' + statusBadgeClass(hb.status) + '">' + esc(hb.status) + '</span>' + (hb.error_category ? '<span class="badge err">' + esc(hb.error_category) + '</span>' : '') + '<span class="spacer"></span>' + actions + '</div>' +
       '<div class="card-body">' + body + '</div>' +
     '</div>';
   }

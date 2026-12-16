@@ -62,6 +62,17 @@ function safeReadLines(filePath) {
   return raw.split(/\r?\n/).filter(Boolean);
 }
 
+export function isProcessAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    return err?.code === 'EPERM';
+  }
+}
+
 function renderMarkdownTableRow(cells) {
   return `| ${cells.map((c) => String(c ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`;
 }
@@ -291,6 +302,7 @@ export class TraceStore {
 
     const fullMeta = {
       ...meta,
+      server_pid: meta.server_pid ?? process.pid,
       started_at: startedAt,
       run_dir: runDir,
       artifacts: {
@@ -322,6 +334,7 @@ export class TraceStore {
       goal: truncateText(fullMeta.goal || '', 200),
       cwd: fullMeta.cwd,
       workspace_mode: fullMeta.workspace_mode,
+      server_pid: fullMeta.server_pid,
       status: fullMeta.status || 'running',
       started_at: startedAt,
       ended_at: null,
@@ -498,7 +511,7 @@ export class TraceStore {
     fs.appendFileSync(runCtx.files.stderrPath, chunk, 'utf8');
   }
 
-  buildTraceMarkdown(runCtx, { meta, handback, hostFacts, timelineEvents }) {
+  buildTraceMarkdown(runCtx, { meta, handback, hostFacts, hostAudit = null, timelineEvents }) {
     const lines = [
       `# Codex Execution Trace: ${meta.job_id}`,
       '',
@@ -588,6 +601,14 @@ export class TraceStore {
     if (handback) {
       lines.push('## 4. Structured Handback');
       lines.push(`- **Handback Status**: \`${handback.status}\``);
+      const errCategory = handback.error_category || meta?.error_category;
+      const errDetail = handback.error || meta?.last_error;
+      if (errCategory) {
+        lines.push(`- **Error Category**: \`${errCategory}\`${handback.fast_failed || meta?.fast_failed ? ' (fast-failed)' : ''}`);
+      }
+      if (errDetail) {
+        lines.push(`- **Last Error**: ${errDetail}`);
+      }
       lines.push(`- **Summary**: ${handback.summary}`);
       if (handback.replan_trigger_hit) {
         lines.push(`- **Re-plan Trigger Hit**: ${handback.replan_trigger_hit}`);
@@ -615,21 +636,46 @@ export class TraceStore {
       } else {
         lines.push('- No working tree changes detected.');
       }
+      if (hostAudit?.flags?.length > 0) {
+        lines.push('', '### Host Audit Flags (0-Token Check)');
+        for (const f of hostAudit.flags) {
+          lines.push(`- **[${String(f.severity || 'warning').toUpperCase()}] \`${f.code}\`**: ${f.detail}`);
+        }
+      }
       lines.push('');
     }
 
     return lines.join('\n');
   }
 
-  finalizeRun(runCtx, { meta, handback, hostFacts, patchText = '' }) {
+  finalizeRun(runCtx, { meta, handback, hostFacts, hostAudit = null, patchText = '' }) {
+    const hasChanges = Boolean(
+      (Array.isArray(hostFacts?.changed_files) && hostFacts.changed_files.length > 0) ||
+        (patchText && patchText.trim().length > 0),
+    );
+    const reviewState = {
+      gate_mode: hostAudit?.gate_mode || 'lean',
+      has_changes: hasChanges,
+      diff_inspected: hostAudit ? Boolean(hostAudit.diff_inspected) : !hasChanges,
+      diff_inspected_via: hostAudit?.diff_inspected_via || (hasChanges ? null : 'no_changes'),
+      diff_inspected_at: null,
+      blocking_flags: Array.isArray(hostAudit?.blocking_flags) ? hostAudit.blocking_flags : [],
+      warning_flags: Array.isArray(hostAudit?.warning_flags) ? hostAudit.warning_flags : [],
+      integrated: false,
+      cleaned_up: false,
+      review_note: null,
+      waived_flags: [],
+      waive_reason: null,
+    };
     const finalMeta = {
       ...runCtx.meta,
       ...meta,
+      review_state: reviewState,
     };
     fs.writeFileSync(runCtx.files.metaPath, JSON.stringify(finalMeta, null, 2), 'utf8');
     fs.writeFileSync(
       runCtx.files.handbackPath,
-      JSON.stringify({ handback: handback || null, host_facts: hostFacts || null }, null, 2),
+      JSON.stringify({ handback: handback || null, host_facts: hostFacts || null, host_audit: hostAudit || null }, null, 2),
       'utf8',
     );
     fs.writeFileSync(runCtx.files.patchPath, patchText || '', 'utf8');
@@ -638,6 +684,7 @@ export class TraceStore {
       meta: finalMeta,
       handback,
       hostFacts,
+      hostAudit,
       timelineEvents: runCtx.timelineEvents,
     });
     fs.writeFileSync(runCtx.files.traceMdPath, md, 'utf8');
@@ -659,6 +706,8 @@ export class TraceStore {
       goal: truncateText(finalMeta.goal || '', 200),
       cwd: finalMeta.cwd,
       workspace_mode: finalMeta.workspace_mode,
+      server_pid: finalMeta.server_pid ?? process.pid,
+      pid: finalMeta.pid ?? null,
       status: finalMeta.status,
       handback_status: handback?.status || null,
       handback_summary: truncateText(handback?.summary || '', 260),
@@ -675,11 +724,369 @@ export class TraceStore {
       command_count: runCtx.liveStats.command_count,
       file_change_count: runCtx.liveStats.file_change_count,
       error_count: runCtx.liveStats.error_count,
+      ...(finalMeta.error_category ? { error_category: finalMeta.error_category } : {}),
+      ...(finalMeta.last_error ? { last_error: truncateText(finalMeta.last_error, 300) } : {}),
+      ...(finalMeta.fast_failed ? { fast_failed: true } : {}),
       has_patch: Boolean(patchText && patchText.trim().length > 0),
+      has_changes: hasChanges,
+      diff_inspected: reviewState.diff_inspected,
+      blocking_flag_count: reviewState.blocking_flags.length,
+      warning_flag_count: reviewState.warning_flags.length,
+      integrated: false,
+      cleaned_up: false,
       out_of_scope_count: hostFacts?.out_of_scope_edits?.length || 0,
       run_dir: runCtx.files.runDir,
       trace_md_path: runCtx.files.traceMdPath,
     });
+
+    if (finalMeta.batch_id) {
+      this.updateBatchWorkerStatus(finalMeta.batch_id, finalMeta.job_id, finalMeta.status, {
+        ended_at: finalMeta.ended_at,
+        thread_id: finalMeta.thread_id || null,
+      });
+    }
+  }
+
+  recordReviewUpdate(jobId, patchObj = {}) {
+    if (!jobId) return null;
+    const runDir = this.resolveRunDir(jobId);
+    if (!runDir) return null;
+    const metaPath = path.join(runDir, 'meta.json');
+    const meta = safeReadJson(metaPath);
+    if (!meta) return null;
+
+    const prevState = meta.review_state && typeof meta.review_state === 'object' ? meta.review_state : {};
+    const nextState = {
+      ...prevState,
+      ...patchObj,
+    };
+    meta.review_state = nextState;
+
+    const tmpPath = `${metaPath}.${process.pid}.${Math.random().toString(16).slice(2, 8)}.tmp`;
+    const metaContent = JSON.stringify(meta, null, 2);
+    try {
+      fs.writeFileSync(tmpPath, metaContent, 'utf8');
+      fs.renameSync(tmpPath, metaPath);
+    } catch {
+      try {
+        if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+      } catch {
+        // ignore
+      }
+      fs.writeFileSync(metaPath, metaContent, 'utf8');
+    }
+
+    const existingIndex = this._readAllIndexRecords().find((r) => r.job_id === jobId) || {};
+    this._appendIndexRecord({
+      ...existingIndex,
+      job_id: meta.job_id,
+      thread_id: meta.thread_id ?? existingIndex.thread_id ?? null,
+      host_conversation_id: meta.host_conversation_id ?? existingIndex.host_conversation_id ?? null,
+      batch_id: meta.batch_id ?? existingIndex.batch_id ?? null,
+      role: meta.role ?? existingIndex.role ?? 'worker',
+      cwd: meta.cwd ?? existingIndex.cwd,
+      workspace_mode: meta.workspace_mode ?? existingIndex.workspace_mode,
+      status: meta.status ?? existingIndex.status,
+      started_at: meta.started_at ?? existingIndex.started_at,
+      ended_at: meta.ended_at ?? existingIndex.ended_at,
+      has_changes: nextState.has_changes ?? existingIndex.has_changes ?? false,
+      diff_inspected: nextState.diff_inspected ?? existingIndex.diff_inspected ?? false,
+      blocking_flag_count: Array.isArray(nextState.blocking_flags)
+        ? nextState.blocking_flags.length
+        : existingIndex.blocking_flag_count ?? 0,
+      warning_flag_count: Array.isArray(nextState.warning_flags)
+        ? nextState.warning_flags.length
+        : existingIndex.warning_flag_count ?? 0,
+      integrated: nextState.integrated ?? existingIndex.integrated ?? false,
+      cleaned_up: nextState.cleaned_up ?? existingIndex.cleaned_up ?? false,
+      run_dir: runDir,
+      trace_md_path: path.join(runDir, 'trace.md'),
+    });
+
+    if (patchObj.review_note) {
+      try {
+        const traceMdPath = path.join(runDir, 'trace.md');
+        if (fs.existsSync(traceMdPath)) {
+          const signoffLines = [
+            '',
+            '## 6. Orchestrator Review & Integration Sign-Off',
+            `- **Reviewed At**: ${patchObj.reviewed_at || new Date().toISOString()}`,
+            `- **Review Note**: ${String(patchObj.review_note).trim()}`,
+          ];
+          if (Array.isArray(patchObj.waived_flags) && patchObj.waived_flags.length > 0) {
+            signoffLines.push(`- **Waived Flags**: ${patchObj.waived_flags.join(', ')} (${patchObj.waive_reason || 'no reason'})`);
+          }
+          if (patchObj.reviewer_job_id) {
+            signoffLines.push(`- **Independent Reviewer Job**: \`${patchObj.reviewer_job_id}\``);
+          }
+          signoffLines.push('');
+          fs.appendFileSync(traceMdPath, signoffLines.join('\n'), 'utf8');
+        }
+      } catch {
+        // ignore trace.md append errors
+      }
+    }
+
+    return nextState;
+  }
+
+  updateRunMeta(runCtx, patch = {}, { appendIndex = false } = {}) {
+    if (!runCtx?.files?.metaPath) return null;
+    Object.assign(runCtx.meta, patch);
+    try {
+      fs.writeFileSync(runCtx.files.metaPath, JSON.stringify(runCtx.meta, null, 2), 'utf8');
+    } catch {
+      // ignore meta write errors
+    }
+    if (appendIndex) {
+      try {
+        this._appendIndexRecord({
+          job_id: runCtx.meta.job_id,
+          thread_id: runCtx.meta.thread_id || null,
+          parent_job_id: runCtx.meta.parent_job_id || null,
+          host_conversation_id: runCtx.meta.host_conversation_id || null,
+          host_conversation_title: runCtx.meta.host_conversation_title || null,
+          batch_id: runCtx.meta.batch_id || null,
+          batch_title: runCtx.meta.batch_title || null,
+          role: runCtx.meta.role || 'worker',
+          worker_name: runCtx.meta.worker_name || null,
+          worker_index: Number.isInteger(runCtx.meta.worker_index) ? runCtx.meta.worker_index : null,
+          depends_on: runCtx.meta.depends_on || [],
+          turn_number: runCtx.meta.turn_number || 1,
+          action: runCtx.meta.action || 'run',
+          goal: truncateText(runCtx.meta.goal || '', 200),
+          cwd: runCtx.meta.cwd,
+          workspace_mode: runCtx.meta.workspace_mode,
+          worktree_path: runCtx.meta.worktree_path || null,
+          branch_name: runCtx.meta.branch_name || null,
+          base_mode: runCtx.meta.base_mode || null,
+          base_commit: runCtx.meta.base_commit || null,
+          dirty_snapshot_commit: runCtx.meta.dirty_snapshot_commit || null,
+          server_pid: runCtx.meta.server_pid ?? process.pid,
+          pid: runCtx.meta.pid ?? null,
+          status: runCtx.meta.status || 'running',
+          started_at: runCtx.meta.started_at,
+          ended_at: runCtx.meta.ended_at ?? null,
+          run_dir: runCtx.files.runDir,
+          trace_md_path: runCtx.files.traceMdPath,
+        });
+      } catch {
+        // ignore index append errors
+      }
+    }
+    return runCtx.meta;
+  }
+
+  updateBatchWorkerStatus(batchId, jobId, status, extra = {}) {
+    if (!batchId || !jobId) return;
+    try {
+      const batch = this.getBatchMeta(batchId);
+      if (!batch || !Array.isArray(batch.workers)) return;
+      let changed = false;
+      const workers = batch.workers.map((w) => {
+        if (w.job_id !== jobId) return w;
+        changed = true;
+        return {
+          ...w,
+          status,
+          ...extra,
+        };
+      });
+      if (!changed) return;
+
+      let running = 0;
+      let queued = 0;
+      let completed = 0;
+      let cancelled = 0;
+      let failed = 0;
+      let skipped = 0;
+      for (const w of workers) {
+        if (w.status === 'completed') completed += 1;
+        else if (w.status === 'running') running += 1;
+        else if (w.status === 'queued') queued += 1;
+        else if (w.status === 'cancelled') cancelled += 1;
+        else if (w.status === 'skipped') skipped += 1;
+        else if (w.status === 'failed') failed += 1;
+      }
+      let batchStatus = 'completed';
+      if (running > 0 || queued > 0) batchStatus = 'running';
+      else if (cancelled === workers.length && workers.length > 0) batchStatus = 'cancelled';
+      else if ((failed > 0 || cancelled > 0 || skipped > 0) && completed > 0) batchStatus = 'partial_failed';
+      else if (failed > 0 || skipped > 0 || cancelled > 0) batchStatus = 'failed';
+
+      this.saveBatchMeta({
+        ...batch,
+        status: batchStatus,
+        updated_at: new Date().toISOString(),
+        workers,
+      });
+    } catch {
+      // ignore batch status sync errors
+    }
+  }
+
+  reconcileOrphanedRun(jobId, { activeJobsMap = null, forceCancel = false, legacyStaleMs = 30000, reason = null } = {}) {
+    if (!jobId) return { reconciled: false, status: null };
+    const mem = activeJobsMap?.get?.(jobId) || null;
+    if (mem && !['completed', 'failed', 'cancelled', 'skipped'].includes(mem.status)) {
+      return { reconciled: false, status: mem.status };
+    }
+
+    const runDir = this.resolveRunDir(jobId);
+    if (!runDir) return { reconciled: false, status: null };
+    const metaPath = path.join(runDir, 'meta.json');
+    const meta = safeReadJson(metaPath);
+    if (!meta || ['completed', 'failed', 'cancelled', 'skipped'].includes(meta.status)) {
+      return { reconciled: false, status: meta?.status || null };
+    }
+
+    let isOrphan = false;
+    if (meta.server_pid !== undefined && meta.server_pid !== null) {
+      const srvPid = Number(meta.server_pid);
+      if (srvPid === process.pid) {
+        isOrphan = true;
+      } else if (isProcessAlive(srvPid)) {
+        return { reconciled: false, status: meta.status, live_other_server: true };
+      } else {
+        isOrphan = true;
+      }
+    } else if (meta.pid !== undefined && meta.pid !== null) {
+      isOrphan = !isProcessAlive(meta.pid);
+    } else {
+      let latestMtimeMs = 0;
+      for (const rel of ['timeline.jsonl', 'raw_events.jsonl', 'meta.json']) {
+        try {
+          const fp = path.join(runDir, rel);
+          if (fs.existsSync(fp)) {
+            latestMtimeMs = Math.max(latestMtimeMs, fs.statSync(fp).mtimeMs);
+          }
+        } catch {
+          // ignore stat error
+        }
+      }
+      isOrphan = forceCancel === true || (latestMtimeMs > 0 && Date.now() - latestMtimeMs >= legacyStaleMs);
+    }
+
+    if (!isOrphan) {
+      return { reconciled: false, status: meta.status };
+    }
+
+    const finalStatus = forceCancel ? 'cancelled' : 'failed';
+    const exitCode = forceCancel ? 130 : 1;
+    const endedAt = new Date().toISOString();
+    const startMs = Date.parse(meta.started_at || '');
+    const durationMs = Number.isFinite(startMs) ? Math.max(0, Date.parse(endedAt) - startMs) : 0;
+    const summaryText =
+      reason ||
+      (forceCancel
+        ? 'Cancelled orphaned job whose managing MCP server is no longer running.'
+        : 'Orphaned job: managing MCP server exited before job completed.');
+
+    const updatedMeta = {
+      ...meta,
+      status: finalStatus,
+      ended_at: endedAt,
+      duration_ms: durationMs,
+      exit_code: exitCode,
+      orphaned: true,
+      error: summaryText,
+    };
+
+    try {
+      fs.writeFileSync(metaPath, JSON.stringify(updatedMeta, null, 2), 'utf8');
+    } catch {
+      // ignore meta write error
+    }
+
+    const handbackPath = path.join(runDir, 'handback.json');
+    if (!fs.existsSync(handbackPath)) {
+      try {
+        fs.writeFileSync(
+          handbackPath,
+          JSON.stringify(
+            {
+              handback: {
+                status: finalStatus === 'cancelled' ? 'blocked' : 'failed',
+                summary: summaryText,
+                completed_steps: [],
+                remaining_steps: [],
+                files_changed: [],
+                verification: [],
+                replan_trigger_hit: null,
+                questions_for_orchestrator: [],
+                pitfalls_discovered: [],
+              },
+              host_facts: {
+                is_git_repo: Boolean(meta.repo_root),
+                head_commit: meta.base_commit || null,
+                changed_files: [],
+                diff_stat: '',
+                out_of_scope_edits: [],
+              },
+            },
+            null,
+            2,
+          ),
+          'utf8',
+        );
+      } catch {
+        // ignore handback write error
+      }
+    }
+
+    try {
+      this._appendIndexRecord({
+        job_id: updatedMeta.job_id,
+        thread_id: updatedMeta.thread_id || null,
+        parent_job_id: updatedMeta.parent_job_id || null,
+        host_conversation_id: updatedMeta.host_conversation_id || null,
+        host_conversation_title: updatedMeta.host_conversation_title || null,
+        batch_id: updatedMeta.batch_id || null,
+        batch_title: updatedMeta.batch_title || null,
+        role: updatedMeta.role || 'worker',
+        worker_name: updatedMeta.worker_name || null,
+        worker_index: Number.isInteger(updatedMeta.worker_index) ? updatedMeta.worker_index : null,
+        depends_on: updatedMeta.depends_on || [],
+        turn_number: updatedMeta.turn_number || 1,
+        action: updatedMeta.action || 'run',
+        goal: truncateText(updatedMeta.goal || '', 200),
+        cwd: updatedMeta.cwd,
+        workspace_mode: updatedMeta.workspace_mode,
+        server_pid: updatedMeta.server_pid ?? null,
+        pid: updatedMeta.pid ?? null,
+        status: finalStatus,
+        handback_status: finalStatus === 'cancelled' ? 'blocked' : 'failed',
+        handback_summary: truncateText(summaryText, 260),
+        started_at: updatedMeta.started_at,
+        ended_at: endedAt,
+        duration_ms: durationMs,
+        exit_code: exitCode,
+        orphaned: true,
+        run_dir: runDir,
+        trace_md_path: updatedMeta.artifacts?.trace_md || path.join(runDir, 'trace.md'),
+      });
+    } catch {
+      // ignore index append error
+    }
+
+    if (updatedMeta.batch_id) {
+      this.updateBatchWorkerStatus(updatedMeta.batch_id, jobId, finalStatus, { ended_at: endedAt });
+    }
+
+    return { reconciled: true, status: finalStatus, meta: updatedMeta };
+  }
+
+  reconcileAllOrphanedRuns({ activeJobsMap = null, legacyStaleMs = 30000 } = {}) {
+    const records = this._readAllIndexRecords();
+    const reconciled = [];
+    for (const rec of records) {
+      if (rec.status !== 'running' && rec.status !== 'queued') continue;
+      const res = this.reconcileOrphanedRun(rec.job_id, { activeJobsMap, legacyStaleMs });
+      if (res.reconciled) {
+        reconciled.push(rec.job_id);
+      }
+    }
+    return reconciled;
   }
 
   listHistory({ thread_id, cwd, status, since, limit = 20 } = {}) {

@@ -46,16 +46,19 @@ Always choose the **smallest unit of concurrency that eliminates monolithic sing
 
 ## ⚡ Quota & Delegation Discipline (Antigravity `Plan → Execute` Synergy)
 1. **Plan-Execute Handoff (Save Planner Quota)**:
-   - In Plan Mode (high-tier Planner model), perform **at most 1–2 minimal read-only lookups** to draft the **Batch Contract** (roles, disjoint `owned_paths`, `depends_on` waves, `verify_commands`), then call `exit_plan_mode` immediately so the fast Execution model runs `codex_batch` → `codex_integrate` → `codex_batch(verifier+reviewer)` in 1–3 calls.
-   - If the user explicitly asked for `/plan` only (no edits yet), use **`codex_batch` with `2–4` `explorer`/`auditor` workers** instead of one giant read-only `codex_run`.
+   - In Plan Mode, perform **at most 1–2 minimal read-only lookups** to draft the **Batch Contract** (roles, algorithm invariants/oracles, disjoint `owned_paths`, `verify_commands`), then call `exit_plan_mode` so Execution runs `codex_batch`/`codex_run`.
+   - For core algorithm edits, **never auto-integrate without diff review**: Execution must inspect the diff (or run a blind `reviewer`) and verify `host_audit` before calling `codex_integrate`.
 2. **Strict Anti-Duplicate-Work Rule**:
-   - Once `codex_batch` or `codex_run` is dispatched, **DO NOT** spend Antigravity turns reading the same source files with `read_file` or writing duplicate analysis scripts locally.
-   - Prefer `wait_mode: "all", timeout_seconds: 240` on `codex_batch` so workers finish within one MCP turn; only use `wait_mode: "none"` if you intentionally want background dispatch followed immediately by `codex_wait(batch_id=..., mode="all")`.
+   - While Codex is running, **DO NOT** read the same files or run duplicate scripts locally.
+   - Prefer `wait_mode: "all", timeout_seconds: 240` on `codex_batch`.
 3. **Multimodal, Data & Scripting Split (Codex-First, Visual-Last)**:
    - **NEVER block delegation behind local scripting, document/binary parsing, or multi-image loading.**
-   - Delegate all `.docx`/`.xml`/`.csv`/binary/solver parsing and plotting scripts to Codex; if visual inspection by Antigravity is needed, instruct Codex to write **at most 1–2 downscaled (`<= 1600px` wide) labeled composite contact-sheet PNGs** into a scratch/temp path (`add_dirs: ["<scratch_dir>"]`, `owned_paths: []` when repo must stay clean) and return their paths in `summary`.
-4. **Lean Verification & Context Hygiene**:
-   - `codex_batch` defaults to `compact_output: true` to protect Antigravity's context window. When `all_done: true` and checks pass with `out_of_scope_edits: []`, do not re-read every modified file or dump full `trace.md`.
+   - Delegate parsing/plotting to Codex; output at most 1–2 downscaled (`<= 1600px`) labeled composite PNGs into a scratch path (`add_dirs: ["<scratch_dir>"]`).
+4. **Lightweight Review Gate & Context Hygiene (Diff-First, Zero Nits)**:
+   - Write `worker`s default to `worktree` isolation (except ordered overlapping DAG waves). Small diffs (`<= 120` lines / `6 KB`, `<= 12 KB` per batch) are inlined as `diff_preview` alongside 0-token `host_audit` flags.
+   - **Small/medium inline diff**: Review `diff_preview` directly (cross-model review focusing on math/invariants, boundary/NaN cases, complexity, silent fallbacks, and test integrity) → `codex_continue` to fix or `codex_integrate(..., review_note="...")` to apply.
+   - **Large omitted diff**: Inspect via `codex_manage(action="diff")` or dispatch 1 read-only blind `reviewer` (high-confidence `Blocker`/`Major` only, no worker self-summary).
+   - Cap rework at **2 `codex_continue` rounds**; if still unverified or `pressure_level === "high"`, escalate to the user.
 5. **Hard Guardrail Hook (`hooks.json`)**:
    - Enforced automatically on `/codex-orchestrator` turns: `0` pre-dispatch local writes, `<= 2` rounds / `<= 4` orientation calls (`SKILL.md` and `codex_*.json` exempt), `<= 2` pre-dispatch raw image reads (`<= 4` post-dispatch), async lock until `codex_wait`, and `Stop` requires Codex engagement.
 
@@ -69,11 +72,18 @@ Always choose the **smallest unit of concurrency that eliminates monolithic sing
 - **Live Trace Inspector UI**: Open via side pane (`+` → **Codex Trace**), left sidebar (**Codex Runs**), or `codex_open_inspector()`. Parallel batches are grouped into collapsible **Batch / Team** cards with per-role badges and one-click `Cancel Batch`. Use `backend: "app-server"` for live mid-turn `steer` / `interrupt` / `compact`.
 
 ## Phase 3 — Integrate, Audit & Iterate
-- **Parallel Worktree Integration**: `codex_integrate(batch_id=..., action="apply_and_cleanup")` checks cross-worker file conflicts and out-of-scope edits, dry-runs and applies patches sequentially (auto-rolling back on error), and cleans up worktrees/branches.
+- **Fail-Closed Worktree Integration**: `codex_integrate(batch_id=..., action="apply_and_cleanup", review_note="...")` enforces diff inspection, checks `host_audit` blocking flags (`unexecuted_verification`, `stale_verification`, `test_or_tolerance_tampered`, `out_of_scope_edits`), checks cross-worker conflicts, applies patches sequentially (auto-rollback on error), and cleans up worktrees.
 - **Context Pressure**: If `pressure_level === "high"` (`recommendation === "rotate_to_fresh_thread"`), start a fresh run seeded with `handover_seed` instead of continuing a bloated thread.
+- **Failure & Policy-Refusal Recovery**:
+  - **Never** silently deliver a partial answer when `counts.failed > 0`, `counts.cancelled > 0`, or any worker's `handback.status` is `failed` / `blocked` / `replan_required`.
+  - Inspect `error_category` and `last_error` (surfaced directly in compact digests and `handback.error`):
+    - `policy_refusal` (auto fast-failed on `cyber_policy` / safety filter): **do NOT resend the same prompt**; rephrase `goal` and `context` into neutral engineering wording (avoiding security/bypass/exploit terminology) and re-dispatch via `codex_run` (or finish locally if small).
+    - `auth_error` / `quota_exhausted` / `invalid_model`: stop and report the blocker to the user.
+    - `transient_network` / `rate_limit` / `runtime_error`: inspect `last_error` or `codex_trace(action="timeline", categories=["error"])`, retry once via `codex_run` or `codex_continue`, or fall back locally.
+  - Once a failed/cancelled worker reaches terminal state, the guardrail async lock is lifted; if a worker is still `running` with repeated errors, cancel it via `codex_manage(action="cancel", job_id=...)` first.
 
 ## Phase 4 — Report to User
 Always include:
-- Concise summary of worker/batch results, verification exit codes, and integration status.
-- `batch_id` (if batched), `job_id` / `thread_id`, and `context_metrics` summary.
+- **Orchestrator Code-Review Verdict** (3–5 lines: checked invariants/edge cases, `host_audit` flags if any, and real verification exit codes—never parrot Codex's summary).
+- `batch_id` (if batched), `job_id` / `thread_id`, integration status, and `context_metrics` summary.
 - Clickable links to `trace.md` (`file:///...`).

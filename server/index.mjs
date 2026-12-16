@@ -19,7 +19,7 @@ function resolveInspectorHtmlPath() {
 
 const server = new McpServer({
   name: 'codex-orchestrator',
-  version: '0.5.0',
+  version: '0.6.0',
 });
 
 const jobManager = new JobManager({
@@ -122,7 +122,10 @@ server.setResourceHandlers({
 });
 
 server.start();
-process.stdin.on('end', () => jobManager.close());
-process.on('SIGINT', () => jobManager.close());
-process.on('SIGTERM', () => jobManager.close());
+const shutdown = () => {
+  jobManager.close();
+};
+process.stdin.on('end', shutdown);
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
 process.stderr.write('[codex-orchestrator] MCP server started on stdio.\n');

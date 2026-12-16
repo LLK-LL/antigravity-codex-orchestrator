@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { clearLeanSyncCache, syncLeanCodexHome } from '../server/lean-home.mjs';
 import { handleHookEvent } from '../hooks/orchestrator-guard.mjs';
+import { appendGitSafeDirectoriesEnv } from '../server/backends/exec-backend.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
@@ -109,6 +110,89 @@ describe('orchestrator-guard.mjs batch lifecycle', () => {
     const stopRes = handleHookEvent({ ...common, hookEventName: 'Stop', terminationReason: 'NO_TOOL_CALL' }, { env });
     assert.equal(stopRes.decision, 'allow');
   });
+
+  it('exempts spilled step output files, exposes batch_id in deny reason, and captures batch_id from index fallback', () => {
+    const guardDir = makeTempDir('guard-spilled-state-');
+    const mcpStateDir = makeTempDir('guard-mcp-state-');
+    const env = {
+      ...process.env,
+      CODEX_ORCHESTRATOR_GUARD_STATE_DIR: guardDir,
+      CODEX_MCP_STATE_DIR: mcpStateDir,
+    };
+    const common = {
+      conversationId: 'conv_spilled_1',
+      lastUserInput: '/codex-orchestrator fix issues',
+    };
+
+    handleHookEvent({ ...common, hookEventName: 'PreInvocation', invocationNum: 0 }, { env });
+
+    const startedAt = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(mcpStateDir, 'index.jsonl'),
+      JSON.stringify({
+        job_id: 'job_spill_1',
+        batch_id: 'batch_spill_99',
+        status: 'running',
+        server_pid: process.pid,
+        started_at: startedAt,
+        cwd: 'h:/repo',
+      }) + '\n',
+      'utf8',
+    );
+
+    // Simulate PostToolUse when toolResponse was spilled/omitted
+    handleHookEvent(
+      {
+        ...common,
+        hookEventName: 'PostToolUse',
+        toolCall: { name: 'codex_batch', args: { cwd: 'h:/repo', tasks: [] } },
+      },
+      { env },
+    );
+
+    // Reading Antigravity's spilled step output file must be allowed
+    const allowSpilled = handleHookEvent(
+      {
+        ...common,
+        hookEventName: 'PreToolUse',
+        toolCall: {
+          name: 'read_file',
+          args: { Path: 'C:\\Users\\Admin\\.gemini\\antigravity\\brain\\conv\\.system_generated\\steps\\118\\output.txt' },
+        },
+      },
+      { env },
+    );
+    assert.equal(allowSpilled.decision, 'allow');
+
+    // Reading other files is still denied, and the reason includes the pending batch_id
+    const denyOther = handleHookEvent(
+      {
+        ...common,
+        hookEventName: 'PreToolUse',
+        toolCall: { name: 'read_file', args: { Path: '/tmp/foo.js' } },
+      },
+      { env },
+    );
+    assert.equal(denyOther.decision, 'deny');
+    assert.ok(denyOther.reason.includes('batch_spill_99'), `Expected batch_id in reason: ${denyOther.reason}`);
+  });
+});
+
+describe('appendGitSafeDirectoriesEnv', () => {
+  it('preserves existing GIT_CONFIG_COUNT, normalizes slashes, and deduplicates paths', () => {
+    const out = appendGitSafeDirectoriesEnv(
+      {
+        GIT_CONFIG_COUNT: '1',
+        GIT_CONFIG_KEY_0: 'safe.directory',
+        GIT_CONFIG_VALUE_0: 'C:/Existing/Repo',
+      },
+      ['C:\\Existing\\Repo', 'H:\\mpm\\WP-DYNAC-RE', 'H:/mpm/WP-DYNAC-RE'],
+      'win32',
+    );
+    assert.equal(out.GIT_CONFIG_COUNT, '2');
+    assert.equal(out.GIT_CONFIG_KEY_1, 'safe.directory');
+    assert.equal(out.GIT_CONFIG_VALUE_1, 'H:/mpm/WP-DYNAC-RE');
+  });
 });
 
 describe('MCP stdio E2E with codex_batch & codex_integrate', () => {
@@ -156,8 +240,9 @@ describe('MCP stdio E2E with codex_batch & codex_integrate', () => {
       });
 
     try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(PLUGIN_ROOT, 'package.json'), 'utf8'));
       const initRes = await rpc(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {} });
-      assert.equal(initRes.serverInfo.version, '0.5.0');
+      assert.equal(initRes.serverInfo.version, pkg.version);
 
       const listRes = await rpc(2, 'tools/list', {});
       assert.equal(listRes.tools.length, 15);

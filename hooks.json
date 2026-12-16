@@ -28,7 +28,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "call_mcp_tool|.*codex_(run|batch|integrate|continue|fork|review|wait|status|manage|trace)|exit_plan_mode|ask_question",
+        "matcher": "call_mcp_tool|.*codex_(run|batch|integrate|continue|fork|review|wait|status|manage|trace)|exit_plan_mode|ask_question|read_file|view_file|.*read_slices",
         "hooks": [
           {
             "type": "command",

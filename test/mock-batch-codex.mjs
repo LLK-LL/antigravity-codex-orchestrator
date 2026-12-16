@@ -31,6 +31,64 @@ const delayMs = delayMatch ? Number.parseInt(delayMatch[1], 10) : Number.parseIn
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await sleep(Number.isFinite(delayMs) ? delayMs : 15);
 
+if (stdinText.includes('[POLICY_REFUSAL]')) {
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\n');
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\n');
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: {
+        id: 'msg_mid',
+        type: 'agent_message',
+        text: '已确认两个高风险路径，我会继续核对其他路径。',
+      },
+    }) + '\n',
+  );
+  process.stdout.write(
+    JSON.stringify({
+      type: 'error',
+      message:
+        'Reconnecting... 1/5 (stream disconnected before completion: ChatGPT: This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying. (cyber_policy)\nmagpie: gpt-6.3-astra refused this request (safety filter: cyber_policy) via ChatGPT)',
+    }) + '\n',
+  );
+  await sleep(25000);
+  process.exit(1);
+}
+
+if (stdinText.includes('[RAW_TRANSIENT_FAIL]')) {
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\n');
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\n');
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'msg_mid', type: 'agent_message', text: 'Intermediate work in progress' },
+    }) + '\n',
+  );
+  process.stdout.write(
+    JSON.stringify({
+      type: 'error',
+      message: 'Reconnecting... 5/5 (stream disconnected before completion: 503 Service Unavailable)',
+    }) + '\n',
+  );
+  process.exit(1);
+}
+
+if (stdinText.includes('[ITEM_ERROR_FAIL]')) {
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\n');
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\n');
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: {
+        id: 'item_17',
+        type: 'error',
+        message: 'Falling back from WebSockets to HTTPS transport. 502 Bad Gateway',
+      },
+    }) + '\n',
+  );
+  process.exit(1);
+}
+
 const shouldFail = stdinText.includes('[FAIL]');
 const filesChanged = [];
 
@@ -74,6 +132,54 @@ const handback = {
 
 process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\n');
 process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\n');
+
+const fakeVerify = stdinText.includes('[FAKE_VERIFY]');
+const staleVerify = stdinText.includes('[STALE_VERIFY]');
+
+if (staleVerify && !fakeVerify) {
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: {
+        id: 'cmd_stale',
+        type: 'command_execution',
+        command: 'mock-check',
+        exit_code: shouldFail ? 1 : 0,
+        status: shouldFail ? 'failed' : 'completed',
+      },
+    }) + '\n',
+  );
+}
+
+if (filesChanged.length > 0) {
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: {
+        id: 'fc_1',
+        type: 'file_change',
+        status: 'completed',
+        changes: filesChanged.map((f) => ({ path: f.path, kind: f.action === 'created' ? 'add' : 'update' })),
+      },
+    }) + '\n',
+  );
+}
+
+if (!fakeVerify && !staleVerify) {
+  process.stdout.write(
+    JSON.stringify({
+      type: 'item.completed',
+      item: {
+        id: 'cmd_1',
+        type: 'command_execution',
+        command: 'mock-check',
+        exit_code: shouldFail ? 1 : 0,
+        status: shouldFail ? 'failed' : 'completed',
+      },
+    }) + '\n',
+  );
+}
+
 process.stdout.write(
   JSON.stringify({
     type: 'item.completed',

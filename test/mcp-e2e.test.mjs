@@ -158,6 +158,7 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
     // 2. Single codex_run (inherit) + verify all trace artifacts
     const run1 = await client.callTool('codex_run', {
       cwd: repoDir,
+      workspace_mode: 'inherit',
       goal: 'SCENARIO_SUCCESS create feature.txt',
       plan_steps: ['Write feature.txt', 'Run verification'],
       owned_paths: ['feature.txt'],
@@ -178,6 +179,7 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
     // 3. Out-of-scope detection
     const runOos = await client.callTool('codex_run', {
       cwd: repoDir,
+      workspace_mode: 'inherit',
       goal: 'SCENARIO_OUT_OF_SCOPE touch forbidden README',
       owned_paths: ['feature.txt'],
       readonly_paths: ['README.md'],
@@ -242,9 +244,17 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
     const diffA = await client.callTool('codex_manage', { action: 'diff', job_id: sliceA.job_id });
     assert.match(diffA.patch_text, /slice_a\.txt/);
 
-    const applyA = await client.callTool('codex_manage', { action: 'apply', job_id: sliceA.job_id });
+    const applyA = await client.callTool('codex_manage', {
+      action: 'apply',
+      job_id: sliceA.job_id,
+      review_note: 'Reviewed slice_a diff and verified exit 0',
+    });
     assert.equal(applyA.applied, true);
-    const applyB = await client.callTool('codex_manage', { action: 'apply', job_id: sliceB.job_id });
+    const applyB = await client.callTool('codex_manage', {
+      action: 'apply',
+      job_id: sliceB.job_id,
+      review_note: 'Reviewed slice_b diff and verified exit 0',
+    });
     assert.equal(applyB.applied, true);
 
     assert.equal(fs.readFileSync(path.join(repoDir, 'slice_a.txt'), 'utf8').replace(/\r\n/g, '\n'), 'slice A output\n');
@@ -406,12 +416,14 @@ test('MCP E2E: full Orchestrator lifecycle, worktrees, trace replay, and cross-r
 
     const dotRun = await client.callTool('codex_run', {
       cwd: '.',
+      workspace_mode: 'inherit',
       goal: 'SCENARIO_SUCCESS resolved from roots/list dot',
     });
     assert.equal(path.resolve(dotRun.cwd), path.resolve(repoDir));
     assert.equal(dotRun.host_facts.cwd_mismatch_warning, undefined);
 
     const omitRun = await client.callTool('codex_run', {
+      workspace_mode: 'inherit',
       goal: 'SCENARIO_SUCCESS resolved from roots/list omitted',
     });
     assert.equal(path.resolve(omitRun.cwd), path.resolve(repoDir));

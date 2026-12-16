@@ -193,4 +193,62 @@ describe('JobManager DAG waves & fail_fast', () => {
     const t2 = res.jobs.find((j) => j.worker_name === 't2');
     assert.equal(t2.status, 'cancelled');
   });
+
+  it('keeps compact codex_status under 8KB with 15+ historical runs and supports waitForJobs without explicit ids', async () => {
+    const stateDir = makeTempDir('codex-status-state-');
+    const workDir = makeTempDir('codex-status-work-');
+    const jm = new JobManager({
+      codexBin: MOCK_CODEX,
+      stateDir,
+      defaultLeanMode: false,
+      maxConcurrency: 4,
+      spawnStaggerMs: 0,
+    });
+
+    for (let i = 0; i < 16; i += 1) {
+      jm.traceStore._appendIndexRecord({
+        job_id: `job_hist_${i}`,
+        batch_id: `batch_hist_${i}`,
+        role: 'auditor',
+        worker_name: `Worker ${i}`,
+        status: 'completed',
+        exit_code: 0,
+        duration_ms: 1000 + i,
+        started_at: new Date(Date.now() - (20 - i) * 1000).toISOString(),
+        ended_at: new Date(Date.now() - (19 - i) * 1000).toISOString(),
+        goal: 'A'.repeat(180),
+        handback_summary: 'B'.repeat(240),
+      });
+    }
+
+    const statusObj = jm.getStatus({});
+    const statusSize = Buffer.byteLength(JSON.stringify(statusObj, null, 2), 'utf8');
+    assert.ok(statusSize < 8192, `Expected compact status < 8192 bytes, got ${statusSize}`);
+    for (const key of [
+      'active_count',
+      'queued_count',
+      'active_write_count',
+      'max_concurrency',
+      'max_write_concurrency',
+      'scheduler',
+      'active_batches',
+      'active_jobs',
+      'queued_jobs',
+      'recent_history',
+    ]) {
+      assert.ok(Object.prototype.hasOwnProperty.call(statusObj, key), `Missing key: ${key}`);
+    }
+
+    const asyncRun = await jm.dispatchRun({
+      cwd: workDir,
+      role: 'explorer',
+      goal: 'Async wait default [DELAY:80]',
+      wait_seconds: 0,
+    });
+    assert.ok(asyncRun.status === 'queued' || asyncRun.status === 'running');
+
+    const waited = await jm.waitForJobs({ mode: 'all', timeout_seconds: 10 });
+    assert.equal(waited.all_done, true);
+    assert.equal(waited.counts.completed, 1);
+  });
 });

@@ -29,8 +29,8 @@ const ROLE_CONTRACT_FRAMING = {
     title: '# Code Review Contract (Antigravity Orchestrator -> Codex Reviewer)',
     intro:
       'You are a **read-only Adversarial Reviewer subagent** dispatched by the Antigravity Orchestrator.\n' +
-      'Group findings by severity (`Blocker`, `Major`, `Minor`) with exact `file:line`, failure scenario, and concrete fix.\n' +
-      'Strictly read-only: DO NOT modify repository files.',
+      'Report ONLY high-confidence `Blocker` and `Major` defects (omit style nits). Cite exact `file:line`, a concrete failing counterexample/input, and a minimal fix.\n' +
+      'End `summary` with `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES`. Strictly read-only: DO NOT modify repository files.',
   },
   verifier: {
     title: '# Verification Contract (Antigravity Orchestrator -> Codex Verifier)',
@@ -43,16 +43,17 @@ const ROLE_CONTRACT_FRAMING = {
     title: '# Execution Contract (Antigravity Orchestrator -> Codex Executor)',
     intro:
       'You are an **Executor subagent** dispatched by the Antigravity Orchestrator.\n' +
-      'Follow this plan strictly. Do NOT improvise past the boundary rules or silently change architecture.',
+      'Follow this plan strictly. Do NOT improvise past the boundary rules or silently change architecture.\n' +
+      'Integrity rules: (1) NEVER loosen numeric tolerances, delete assertions, or skip tests; (2) NEVER hide failures behind silent `except/catch` fallbacks; (3) ALWAYS re-run verification commands after your final edit.',
   },
 };
 
-function formatUpstreamHandbacks(upstreamHandbacks = []) {
+function formatUpstreamHandbacks(upstreamHandbacks = [], { blindWorkerSummary = false } = {}) {
   const lines = [];
   for (const up of upstreamHandbacks) {
     const label = up.worker_name || up.id || up.job_id || 'upstream';
     lines.push(`### Upstream: \`${label}\` (role=${up.role || 'worker'}, status=${up.status || 'completed'})`);
-    if (up.summary) {
+    if (up.summary && !(blindWorkerSummary && (up.role || 'worker') === 'worker')) {
       lines.push(String(up.summary).trim());
     }
     if (Array.isArray(up.files_changed) && up.files_changed.length > 0) {
@@ -128,7 +129,11 @@ export function buildOrchestratorPrompt(params) {
   }
 
   if (Array.isArray(upstream_handbacks) && upstream_handbacks.length > 0) {
-    sections.push('', '## Upstream Wave Results (Dependencies)', formatUpstreamHandbacks(upstream_handbacks));
+    sections.push(
+      '',
+      '## Upstream Wave Results (Dependencies)',
+      formatUpstreamHandbacks(upstream_handbacks, { blindWorkerSummary: role === 'reviewer' }),
+    );
   }
 
   sections.push(

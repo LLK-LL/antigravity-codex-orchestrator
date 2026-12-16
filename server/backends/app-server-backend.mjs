@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { CodexBackend } from './base.mjs';
 import { prepareCodexSpawn } from '../config.mjs';
+import {
+  classifyErrorCategory,
+  classifyTerminalError,
+  extractErrorMessage,
+  truncateText,
+} from '../event-normalizer.mjs';
 import { buildScopedReviewPrompt, killProcessTree, parseHandbackFallback } from './exec-backend.mjs';
 
 function hasConfigKey(extraConfig, key) {
@@ -105,9 +111,13 @@ export class AppServerBackend extends CodexBackend {
     let lastAgentText = '';
     let deltaAgentText = '';
     let latestUsage = null;
+    let lastErrorMessage = null;
+    let fastFailed = false;
+    let fastFailInfo = null;
     let cancelled = false;
     let turnDoneResolve;
     let turnDoneReject;
+    const fastFailEnabled = this.config.fastFailNonRetryable !== false;
 
     const turnDonePromise = new Promise((resolve, reject) => {
       turnDoneResolve = resolve;
@@ -141,6 +151,38 @@ export class AppServerBackend extends CodexBackend {
       } catch {
         // ignore if closed
       }
+    };
+
+    const maybeTriggerFastFail = (errMsg) => {
+      if (!fastFailEnabled || fastFailed || cancelled || !errMsg) return;
+      const term = classifyTerminalError(errMsg);
+      if (!term?.fastFail) return;
+      fastFailed = true;
+      fastFailInfo = { ...term, message: errMsg };
+      const ffNotification = {
+        method: 'error',
+        params: {
+          error: {
+            message: `[codex-orchestrator fast-fail: ${term.category}] Aborted non-retryable upstream error immediately: ${truncateText(errMsg, 600)}`,
+          },
+          error_category: term.category,
+          fast_fail: true,
+        },
+      };
+      callbacks?.onEvent?.(JSON.stringify(ffNotification), ffNotification);
+      if (activeThreadId && activeTurnId) {
+        void sendRpc('turn/interrupt', {
+          threadId: activeThreadId,
+          turnId: activeTurnId,
+        }).catch(() => {});
+      }
+      killProcessTree(child);
+      turnDoneResolve({
+        turnStatus: 'failed',
+        turnErr: errMsg,
+        fastFailed: true,
+        errorCategory: term.category,
+      });
     };
 
     const handleServerRequest = (msg) => {
@@ -246,9 +288,16 @@ export class AppServerBackend extends CodexBackend {
 
         callbacks?.onEvent?.(trimmed, msg);
 
+        const errMsg = extractErrorMessage(msg);
+        if (errMsg) {
+          lastErrorMessage = errMsg;
+          maybeTriggerFastFail(errMsg);
+        }
+
         if (method === 'turn/completed') {
           const turnStatus = params.turn?.status || 'completed';
           const turnErr = params.turn?.error?.message || null;
+          if (turnErr) lastErrorMessage = turnErr;
           turnDoneResolve({
             turnStatus,
             turnErr,
@@ -271,6 +320,13 @@ export class AppServerBackend extends CodexBackend {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
       callbacks?.onStderr?.(chunk);
+      if (!fastFailed && !cancelled && classifyTerminalError(chunk)) {
+        const trimmedErr = String(chunk).trim();
+        if (!lastErrorMessage && trimmedErr) {
+          lastErrorMessage = trimmedErr;
+        }
+        maybeTriggerFastFail(trimmedErr);
+      }
     });
 
     child.on('error', (err) => {
@@ -404,23 +460,33 @@ export class AppServerBackend extends CodexBackend {
         }
       }
 
-      const exitCode =
-        cancelled || done.turnStatus === 'interrupted'
+      const effectiveCancelled = !fastFailed && (cancelled || done.turnStatus === 'interrupted');
+      const effectiveError = fastFailInfo?.message || done.turnErr || lastErrorMessage || null;
+      const exitCode = fastFailed
+        ? 1
+        : effectiveCancelled
           ? 130
           : done.turnStatus === 'failed' || done.turnErr
             ? 1
             : 0;
+      const effectiveCategory =
+        fastFailInfo?.category ||
+        done.errorCategory ||
+        (effectiveError && exitCode !== 0 ? classifyErrorCategory(effectiveError) : null);
 
-      const handback = parseHandbackFallback(lastMessagePath, finalAgentText, exitCode, cancelled);
-      if (done.turnErr && handback.status === 'completed') {
-        handback.status = 'failed';
-        handback.summary = done.turnErr;
-      }
+      const handback = parseHandbackFallback(lastMessagePath, finalAgentText, exitCode, effectiveCancelled, {
+        lastError: effectiveError,
+        errorCategory: effectiveCategory,
+        fastFailed,
+      });
 
       return {
         exitCode,
         signal: null,
-        cancelled: cancelled || done.turnStatus === 'interrupted',
+        cancelled: effectiveCancelled,
+        fastFailed,
+        errorCategory: effectiveCategory,
+        lastError: effectiveError,
         handback,
         lastAgentText: finalAgentText,
         usage: latestUsage,
@@ -446,7 +512,7 @@ export class AppServerBackend extends CodexBackend {
         });
       },
       interrupt: async () => {
-        cancelled = true;
+        if (!fastFailed) cancelled = true;
         if (activeThreadId && activeTurnId) {
           try {
             return await sendRpc('turn/interrupt', {
@@ -467,7 +533,7 @@ export class AppServerBackend extends CodexBackend {
         return sendRpc('thread/compact/start', { threadId: activeThreadId });
       },
       cancel: () => {
-        cancelled = true;
+        if (!fastFailed) cancelled = true;
         if (activeThreadId && activeTurnId) {
           void sendRpc('turn/interrupt', {
             threadId: activeThreadId,
